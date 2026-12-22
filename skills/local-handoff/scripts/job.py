@@ -4,15 +4,19 @@
     python local-jobs/job.py test 05 SomeTest    run one test module or class in that copy
     python local-jobs/job.py finish 05           commit, bring in the others' work, run everything, merge, write the note
     python local-jobs/job.py stop 05             could not finish: write the note, merge nothing, keep the copy
+    python local-jobs/job.py fresh 05            an earlier agent left a mess: save its work as a patch, begin again
 
 Settings are in job.json beside this file:
   branch     the branch finished jobs are merged into; it must be checked out in the project folder
   copies     folder for the copies, relative to the project folder
   bring      untracked files a copy needs (never secrets)
   allowed    only paths starting with one of these may change
+  fixed      optional: paths starting with one of these may never change, even inside allowed
   test, all  commands run from the copy's folder; {name} is the test module or class
   show       regular expression: which output lines are printed
   failures   optional: JUnit XML files (glob) used to print what failed
+
+A brief may name tests that must also pass before its job is merged: **Accept:** `TestOne`, `TestTwo`
 """
 import json
 import os
@@ -170,10 +174,26 @@ def start(job, copy, branch):
     print("Your copy: %s\nRead and edit files only there." % copy)
 
 
+def fresh(job, copy):
+    """Back to the merged state. The earlier work goes to local-jobs/old, so nothing is lost."""
+    files, old = changed(copy), HERE / "old"
+    base = git(copy, "merge-base", CONF["branch"], "HEAD")
+    old.mkdir(exist_ok=True)
+    save = old / ("job-%s-%s" % (job, time.strftime("%Y%m%d-%H%M%S")))
+    if files:
+        git(copy, "add", "-A", "--", *files)
+    git(copy, "diff", "--cached", "--binary", "--output=" + str(save) + ".patch", base)
+    if (copy / "NOTE.md").is_file():
+        shutil.move(str(copy / "NOTE.md"), str(save) + ".md")
+    git(copy, "reset", "-q", "--hard", CONF["branch"])
+    print("The earlier work is saved in %s.patch. Your copy is like new: %s" % (save, copy))
+
+
 def finish(job, copy, branch):
     need_note(copy)
     files = changed(copy)
-    wrong = [f for f in files if not any(f.startswith(a) for a in CONF["allowed"])]
+    wrong = [f for f in files if not any(f.startswith(a) for a in CONF["allowed"])
+             or any(f.startswith(a) for a in CONF.get("fixed", []))]
     if wrong:
         fail("these files are outside what jobs may change; undo them: " + ", ".join(wrong[:10]))
     m = re.search(r"^\*\*Commit message:\*\*\s*`?(.+?)`?\s*$", brief(job).read_text(encoding="utf-8-sig"), re.M)
@@ -194,6 +214,11 @@ def finish(job, copy, branch):
             fail("another job changed the same lines in: %s. Run the stop command and say so in your note" % names)
         if run(copy, CONF["all"]):
             fail("not merged. Fix what is listed above in your copy, then run finish again")
+        accept = re.search(r"^\*\*Accept:\*\*(.*)$", brief(job).read_text(encoding="utf-8-sig"), re.M)
+        for name in re.findall(r"`([\w.:/\\-]+)`", accept.group(1)) if accept else []:
+            print("Acceptance test " + name)
+            if run(copy, CONF["test"].replace("{name}", name)):
+                fail("not merged. The acceptance test %s must pass, and it may not be changed. Fix your code, then run finish again" % name)
         left = changed(copy)
         if left:
             fail("the build changed files that are not committed: " + ", ".join(left[:10]))
@@ -208,7 +233,7 @@ def finish(job, copy, branch):
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    if len(sys.argv) < 3 or sys.argv[1] not in ("start", "test", "finish", "stop") or not sys.argv[2].isdigit():
+    if len(sys.argv) < 3 or sys.argv[1] not in ("start", "test", "finish", "stop", "fresh") or not sys.argv[2].isdigit():
         print(__doc__)
         sys.exit(2)
     what, job = sys.argv[1], "%02d" % int(sys.argv[2])
@@ -223,6 +248,8 @@ def main():
         with Lock():
             code = run(copy, CONF["test"].replace("{name}", sys.argv[3]))
         sys.exit(code)
+    if what == "fresh":
+        return fresh(job, copy)
     if what == "finish":
         return finish(job, copy, branch)
     need_note(copy)

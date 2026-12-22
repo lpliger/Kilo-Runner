@@ -26,6 +26,8 @@ The queues come from `/local-handoff`, a Claude Code skill. A copy is in `skills
 
 To install it, copy that folder to `~/.claude/skills/local-handoff`, then type `/local-handoff` in Claude Code inside your project. The model notes and `setups.json` hold measurements from one PC, so replace them with your own. `plan_setup.py` looks for ninfer's server files in `F:/AI/ninfer`; pass `--servers` or change that default.
 
+`/local-handoff-long-range` (in `skills/local-handoff-long-range/`, install it beside the first) makes queues that run for days with nobody there: shared interfaces and acceptance tests are written and locked first, every job has a fallback, and `check_long.py` finds what would stall the queue and says how long it really lasts.
+
 ## Tests
 
 `python -m unittest discover -s tests`. With Kilo open: `tests/live_ui_check.py` (sends nothing) and `tests/live_end_to_end.py` (stand-in model, ninfer off). The skill's own tests: `test_job.py` and `test_plan_setup.py` in `skills/local-handoff/scripts`. A Kilo update that renames its buttons will break `kilo_ui.py`; run the live check first.

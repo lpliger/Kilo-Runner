@@ -44,6 +44,20 @@ class Jobs(unittest.TestCase):
         import os; (self.copy(1) / ".gitignore").write_text("local-jobs/\nkey.txt\nNOTE.md\n")
         d = os.path.join(deep, *["b" * 60] * 5); os.makedirs(d)
         self.assertNotIn("could not", self.job("finish", "1")); self.assertFalse(self.copy(1).exists())
+    def test_fresh_saves_the_mess_and_starts_over(self):
+        self.work(1, "a.txt", "mess\n"); (self.copy(1) / "src" / "BAD.txt").write_text("BAD"); self.job("finish", "1", ok=False)      # its commit stays in the copy
+        (self.copy(1) / "src" / "more.txt").write_text("x"); self.work(2, "b.txt", "b"); self.job("finish", "2"); self.job("fresh", "1")
+        self.assertEqual((self.copy(1) / "src" / "a.txt").read_text(), "one\n"); self.assertEqual(sorted(p.name for p in (self.copy(1) / "src").iterdir()), ["a.txt", "b.txt"])
+        patch = next((self.lj / "old").glob("job-01-*.patch")); self.assertFalse((self.copy(1) / "NOTE.md").exists()); self.assertTrue(patch.with_suffix(".md").is_file())
+        for w in ("mess", "BAD.txt", "more.txt"): self.assertIn(w, patch.read_text())
+        self.git("apply", "--check", str(patch)); self.work(1, "c.txt", "good"); self.job("finish", "1"); self.assertEqual(self.log(), ["do 1", "do 2", "base"])
+    def test_acceptance_tests_and_fixed_files(self):
+        c = json.loads((self.lj / "job.json").read_text()); c["fixed"] = ["src/a.txt"]
+        c["test"] = '"%s" -c "import pathlib,sys;sys.exit(not pathlib.Path(\'src/{name}\').exists())"' % sys.executable; (self.lj / "job.json").write_text(json.dumps(c))
+        (self.lj / "01-x.md").write_text("# Job 01: t\n**Commit message:** `do 1`\n**Accept:** `one.txt`, `two.txt`\n")
+        self.work(1, "one.txt", "x"); self.assertIn("two.txt must pass", self.job("finish", "1", ok=False)); self.assertEqual(self.log(), ["base"])
+        (self.copy(1) / "src" / "two.txt").write_text("x"); (self.copy(1) / "src" / "a.txt").write_text("changed"); self.assertIn("src/a.txt", self.job("finish", "1", ok=False))
+        (self.copy(1) / "src" / "a.txt").write_text("one\n"); self.job("finish", "1"); self.assertEqual(self.log(), ["do 1", "base"])
     def test_refusals(self):
         self.work(1, "b.txt", "x"); (self.copy(1) / "other.txt").write_text("x"); self.assertIn("other.txt", self.job("finish", "1", ok=False)); (self.copy(1) / "other.txt").unlink()
         (self.copy(1) / "NOTE.md").unlink(); self.assertIn("write your note", self.job("finish", "1", ok=False))

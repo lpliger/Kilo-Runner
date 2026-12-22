@@ -4,12 +4,14 @@ usage: python split_jobs.py SOURCE OUT_DIR PROJECT_DIR_AS_SHOWN_TO_THE_MODEL
 """
 import json
 import pathlib
+import re
 import shutil
 import sys
 
 src, out, project = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
 out.mkdir(parents=True, exist_ok=True)
 name, lines, files = None, [], []
+number = lambda n: (re.match(r"\d{2,3}(?=-)", n) or [""])[0]      # 07-x.md, 112-x.md
 for line in src.read_text(encoding="utf-8").splitlines():
     if line.startswith("=== FILE: ") and line.endswith(" ==="):
         if name:
@@ -22,8 +24,8 @@ if name:
 
 # briefs of an earlier split that this source no longer has would still be found by their number
 names = {n for n, _ in files}
-for stale in sorted(out.glob("[0-9][0-9]-*.md")):
-    if stale.name not in names:
+for stale in sorted(out.glob("[0-9]*-*.md")):
+    if number(stale.name) and stale.name not in names:
         (out / "old").mkdir(exist_ok=True)
         stale.replace(out / "old" / stale.name)
         print("moved to old/:", stale.name)
@@ -32,7 +34,7 @@ jobs = []
 for name, body in files:
     text = "\n".join(body).strip() + "\n"
     (out / name).write_text(text, encoding="utf-8", newline="\n")
-    if name[:2].isdigit():
+    if number(name):
         title = next((l[2:] for l in body if l.startswith("# ")), name)
         needs = next((l.replace("**Needs:**", "").strip() for l in body if l.startswith("**Needs:**")), "")
         think = next((l.replace("**Thinking:**", "").strip() for l in body if l.startswith("**Thinking:**")), "")
@@ -91,9 +93,9 @@ for name, title, needs, size, think, para, time, model in jobs:
           + " . Do only that job, following the rules exactly. Read nothing else in local-jobs. Send searches and "
           "reads that do not depend on each other together in one message. Never open a whole source file; search "
           "for the name and read about 60 lines around it. No web, no todo list. "
-          + ("Other agents may be working on other jobs: first run `python local-jobs/job.py start " + name[:2] + "`, then "
+          + ("Other agents may be working on other jobs: first run `python local-jobs/job.py start " + number(name) + "`, then "
              "read and edit only inside the copy it names. When the job's 'Done when' checks pass, write NOTE.md in "
-             "your copy, run `python local-jobs/job.py finish " + name[:2] + "`, and stop when it says DONE."
+             "your copy, run `python local-jobs/job.py finish " + number(name) + "`, and stop when it says DONE."
              if copies else "When the job's 'Done when' checks "
              "pass, commit as the rules say, add your note to local-jobs/DONE.md, and stop."),
           "```", ""]
