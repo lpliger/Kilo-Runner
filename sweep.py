@@ -10,7 +10,7 @@ from queue_file import Job
 
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 NOT_CODE = {".md", ".txt", ".lock", ".csv", ".svg", ".log"}
-PART_LINES = 900                 # added lines one agent reads
+PART_LINES = 450                 # added lines one agent reads; with 900 a 150k model filled its context twice and never reported
 LEVEL = "high"
 BEGIN, END = "SWEEP REPORT", "END OF REPORT"
 FOCUS = [
@@ -21,6 +21,7 @@ FOCUS = [
     "Look at how the pieces work together: every caller of each added function, arguments left at a default, state that two "
     "places change, and tests that would still pass if the code were wrong.",
 ]
+UNREAD = re.compile(r"^[\s*>-]*NOT READ\s*\|\s*`?([^|`<>]+?)`?\s*$", re.I | re.M)
 SEVERITIES = ["high", "medium", "low"]
 BUG = re.compile(r"^[\s*>-]*BUG\s*\|\s*\**(high|medium|low)\**\s*\|\s*`?([^|`]+?)`?\s*\|\s*(.+?)\s*$", re.I | re.M)
 
@@ -79,15 +80,23 @@ def prompt(project, base, files, lines, briefs, sweep, marker):
         "delete any file, run no build, commit nothing, and ask no questions." % (marker, project.folder),
         "", "Files to check, with the lines added since commit %s:" % base[:10],
         *["- %s (%d)" % (f, lines[f]) for f in files], "",
-        "See what was added with: git diff %s HEAD -- \"<file>\" . Read every added line of every file in the list, and as "
-        "much of the code around it as you need." % base[:10],
+        "See what was added with: git diff %s HEAD -- \"<file>\" . Read every added line of every file in the list." % base[:10],
         *(["The briefs that asked for this code are in local-jobs/: %s. They name the code it must match." % ", ".join(asked)] if asked else []),
+        "", "Keep it short, because your context is small and is summarised when it fills up:",
+        "1. Take the files one at a time. Read a file's diff once, then only the code it calls or copies, about 60 lines around it. "
+        "Never open a whole large file, and never read the same thing twice.",
+        "2. After each file write one short message: the file's name, then its BUG lines so far or \"no bugs\". After a summary, go on "
+        "with the next file; do not start again and do not check line numbers again.",
+        "3. Stay in the project folder. Do not open libraries, jar files, build output or caches, and do not look at file times. "
+        "The code compiles and its tests pass, so do not check that.",
+        "4. Use about 25 tool calls at most. Then write the report, even if files are left, and name those as shown below.",
         "", "This sweep's focus: " + FOCUS[(sweep - 1) % len(FOCUS)], "",
-        "Report only real bugs: say which input or situation leads to which wrong result. Before you report one, read the code "
-        "again and try to prove yourself wrong; drop it if you cannot name the wrong result. Leave out style, naming and wishes. "
+        "Report only real bugs: say which input or situation leads to which wrong result. Before you report one, try to prove "
+        "yourself wrong from what you have already read; drop it if you cannot name the wrong result. Leave out style, naming and wishes. "
         "Finding none is a fine answer.",
         "", "End with one message in exactly this form, one line per bug, and nothing after it:", BEGIN,
-        "BUG | <high, medium or low> | <file path>:<line> | <what goes wrong, and when>", END,
+        "BUG | <high, medium or low> | <file path>:<line> | <what goes wrong, and when>",
+        "NOT READ | <file path>   (only for a file in the list that you did not get to)", END,
         "High means lost data, or something important silently not happening. With no bugs, write only the first and last line."])
 
 
@@ -114,6 +123,11 @@ def read_report(text):
         m = re.match(r"(.*?)(?::(\d+))?(?:[-:,–].*)?$", where.strip())
         out.append(Finding(sev.lower(), m.group(1).replace("\\", "/"), int(m.group(2) or 0), what))
     return out
+
+
+def unread(text):
+    """Files the agent says it did not get to."""
+    return UNREAD.findall(text[text.rfind(BEGIN):])
 
 
 def same_place(a, b):
@@ -160,9 +174,12 @@ class SweepProject:
     def already_done(self, job):
         return False
 
-    def findings(self, job):
+    def _text(self, job):
         s = self.records.latest(job.prompt)
-        return read_report(self.records.last_text(s.id)) if s else None
+        return self.records.last_text(s.id) if s else ""
+
+    def findings(self, job):
+        return read_report(self._text(job))
 
     def check(self, job, base, only_one):
         f = self.findings(job)
@@ -172,13 +189,14 @@ class SweepProject:
 
     def report(self):
         """(lines for the log, path of the full report)."""
-        per, missing = {s: [] for s in range(1, self.sweeps + 1)}, []
+        per, missing, skipped = {s: [] for s in range(1, self.sweeps + 1)}, [], []
         for j in self.jobs:
             f = self.findings(j)
             if f is None:
                 missing.append(j.file)
             else:
                 per[int(j.file.split("-")[1])] += f
+                skipped += ["%s (%s)" % (Path(u).name, j.file) for u in unread(self._text(j))]
         found = merge(per)
         count = lambda k: sum(f.severity == k for f in found)
         out = ["BUG SWEEP REPORT: %d possible bug%s in %d files (%d added lines)" % (
@@ -189,6 +207,8 @@ class SweepProject:
             out.append("  %d high, %d medium, %d low; %d reported by more than one sweep" % (*map(count, SEVERITIES), twice))
         if missing:
             out.append("  NOT CHECKED: %s gave no report" % ", ".join(missing))
+        if skipped:
+            out.append("  NOT READ by its agent: " + ", ".join(skipped))
         if json.loads(self.before_file.read_text(encoding="utf-8")) != self._files():
             out.append("  WARNING: project files changed while the sweeps ran; look at git status")
         rows = [(f, " (sweeps %s)" % ", ".join(map(str, sorted(f.sweeps))) if len(f.sweeps) > 1 else "") for f in found]

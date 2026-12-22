@@ -21,12 +21,16 @@ class Report(unittest.TestCase):
         for bad in ("", "no bugs", "SWEEP REPORT\nBUG | high | a:1 | cut off"): self.assertIsNone(S.read_report(bad))
     def test_the_prompts_own_example_is_not_a_bug(self):
         self.assertEqual(S.read_report("SWEEP REPORT\nBUG | <high, medium or low> | <file path>:<line> | <what>\nEND OF REPORT"), [])
+    def test_files_not_read(self):
+        t = "NOT READ | early.kt\nSWEEP REPORT\nBUG | low | a.kt:1 | x\nNOT READ | `m/B.kt`\nEND OF REPORT"
+        self.assertEqual(S.unread(t), ["m/B.kt"]); self.assertEqual(len(S.read_report(t)), 1)
+        self.assertEqual(S.unread("SWEEP REPORT\nNOT READ | <file path>   (only)\nEND OF REPORT"), [])
     def test_line_ranges(self): self.assertEqual([x.line for x in S.read_report("SWEEP REPORT\nBUG | low | a.kt:12-15 | x\nBUG | low | a.kt:7, 9 | y\nEND OF REPORT")], [12, 7])
     def test_merging(self):
         F = S.Finding; m = S.merge({1: [F("low", "src/a.py", 10, "x"), F("low", "src/a.py", 12, "y")], 2: [F("high", "a.py", 11, "z"), F("low", "b.py", 10, "w")]})
         self.assertEqual([(f.severity, f.file, sorted(f.sweeps)) for f in m], [("high", "src/a.py", [1, 2]), ("low", "b.py", [2]), ("low", "src/a.py", [1])])
     def test_a_file_stays_with_its_test(self):
-        self.assertEqual(S.split({"m/A.kt": 500, "t/ATest.kt": 300, "m/B.kt": 200, "t/test_b.py": 50}), [["m/A.kt", "t/ATest.kt"], ["m/B.kt", "t/test_b.py"]])
+        self.assertEqual(S.split({"m/A.kt": 200, "t/ATest.kt": 200, "m/B.kt": 100, "t/test_b.py": 50}), [["m/A.kt", "t/ATest.kt"], ["m/B.kt", "t/test_b.py"]])
 
 class Flow(unittest.TestCase):
     def setUp(self):
@@ -57,9 +61,9 @@ class Flow(unittest.TestCase):
         says["s1"] = "still thinking"; says["s2"] = REPORT.replace("a.py:12", "one.py:2")
         for s in ("s1", "s2"): w.set(s, "idle", "m1")
         w.t += 60; e.tick(); self.assertEqual((len(w.continued), e.states[2].detail), (1, "2 possible bugs")); self.assertFalse(e.finished())
-        says["s1"] = "SWEEP REPORT\nBUG | low | one.py:3 | same spot\nEND OF REPORT"; w.set("s1", "idle", "m2"); w.t += 60; e.tick(); self.assertTrue(e.finished())
+        says["s1"] = "SWEEP REPORT\nBUG | low | one.py:3 | same spot\nNOT READ | two.py\nEND OF REPORT"; w.set("s1", "idle", "m2"); w.t += 60; e.tick(); self.assertTrue(e.finished())
         out, path = p.report(); text = "\n".join(out); self.assertIn("2 possible bugs in 2 files (7 added lines)", out[0]); self.assertIn("sweep 1 found 1, sweep 2 found 2", text)
-        self.assertIn("1 reported by more than one sweep", text); self.assertNotIn("WARNING", text); self.assertIn("one.py", path.read_text(encoding="utf-8")); self.assertNotIn("WARNING", "\n".join(p.report()[0]))
+        self.assertIn("1 reported by more than one sweep", text); self.assertIn("NOT READ by its agent: two.py (sweep-1-part-01)", text); self.assertNotIn("WARNING", text); self.assertIn("one.py", path.read_text(encoding="utf-8")); self.assertNotIn("WARNING", "\n".join(p.report()[0]))
         (self.d / "one.py").write_text("changed"); self.assertIn("WARNING", "\n".join(p.report()[0]))
     def test_a_missing_report_is_said(self):
         _, _, p, _, _ = self.run_all(); self.assertIn("NOT CHECKED: sweep-1-part-01, sweep-2-part-01", "\n".join(p.report()[0]))
