@@ -1,10 +1,11 @@
-"""Bug sweeps: after the queue, Debug agents read everything the jobs added and report possible bugs. Nothing is fixed."""
+"""Bug sweeps: after the queue, debugging agents read everything the jobs added and report possible bugs. Nothing is fixed."""
 import hashlib
 import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from estimate import SWEEP_PART
 from evidence import Evidence, git
 from queue_file import Job
 
@@ -12,6 +13,7 @@ EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 NOT_CODE = {".md", ".txt", ".lock", ".csv", ".svg", ".log"}
 PART_LINES = 450                 # added lines one agent reads; with 900 a 150k model filled its context twice and never reported
 LEVEL = "high"
+AGENT = "Local Debug"            # kilo-agents/local-debug.md; Kilo's own Debug agent starts at 44,000 tokens or more
 BEGIN, END = "SWEEP REPORT", "END OF REPORT"
 FOCUS = [
     "Read every added line and compare it with what the briefs and the code they name ask for: wrong conditions, "
@@ -87,7 +89,7 @@ def prompt(project, base, files, lines, briefs, sweep, marker):
         "Never open a whole large file, and never read the same thing twice.",
         "2. After each file write one short message: the file's name, then its BUG lines so far or \"no bugs\". After a summary, go on "
         "with the next file; do not start again and do not check line numbers again.",
-        "3. Stay in the project folder. Do not open libraries, jar files, build output or caches, and do not look at file times. "
+        "3. Stay in the project folder and load no skills. Do not open libraries, jar files, build output or caches, and do not look at file times. "
         "The code compiles and its tests pass, so do not check that.",
         "4. Use about 25 tool calls at most. Then write the report, even if files are left, and name those as shown below.",
         "", "This sweep's focus: " + FOCUS[(sweep - 1) % len(FOCUS)], "",
@@ -109,7 +111,7 @@ def make_jobs(project, queue_jobs, sweeps):
             names = ", ".join(sorted({Path(f).stem for f in files if "test" not in Path(f).stem.lower()} or {Path(files[0]).stem}))
             jobs.append(Job(len(jobs) + 1, "Sweep %d of %d, part %d of %d: %s" % (s, sweeps, p, len(parts), names),
                             prompt(project, base, files, lines, briefs, s, marker), level=LEVEL, file=marker,
-                            files={marker}, agent="Debug"))
+                            files={marker}, agent=AGENT, time="about %d minutes" % SWEEP_PART))
     return jobs, lines
 
 
@@ -214,7 +216,7 @@ class SweepProject:
         rows = [(f, " (sweeps %s)" % ", ".join(map(str, sorted(f.sweeps))) if len(f.sweeps) > 1 else "") for f in found]
         path = self.project.jobs_dir / "SWEEPS.md"
         path.write_text("\n".join(["# Bug sweep at commit %s" % self.project.head()[:10], "",
-                                   "Claims by the Debug agents, not confirmed bugs. Nothing was changed.", "",
+                                   "Claims by the debugging agents, not confirmed bugs. Nothing was changed.", "",
                                    *[l.strip() + "  " for l in out], "",
                                    *["- [ ] **%s** `%s:%d`%s: %s" % (f.severity, f.file, f.line, more, f.text) for f, more in rows], ""]),
                         encoding="utf-8")

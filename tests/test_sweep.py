@@ -57,7 +57,7 @@ class Flow(unittest.TestCase):
         e = E.Engine(jobs, p, R, w, E.Settings(), lambda: Server("m1", 2, ""), "ws", p.state_file, w.clock, lambda t: None); e.tick()
         return e, w, p, says, agents
     def test_two_sweeps_and_the_report(self):
-        e, w, p, says, agents = self.run_all(); self.assertEqual((agents, len(e.jobs)), (["Debug", "Debug"], 2))   # same files, side by side
+        e, w, p, says, agents = self.run_all(); self.assertEqual((agents, len(e.jobs)), (["Local Debug", "Local Debug"], 2))   # same files, side by side
         says["s1"] = "still thinking"; says["s2"] = REPORT.replace("a.py:12", "one.py:2")
         for s in ("s1", "s2"): w.set(s, "idle", "m1")
         w.t += 60; e.tick(); self.assertEqual((len(w.continued), e.states[2].detail), (1, "2 possible bugs")); self.assertFalse(e.finished())

@@ -20,7 +20,7 @@
 - Never approves anything. Never sends twice when unsure whether the first send arrived.
 - Before typing into a chat, the page must show that job's file name.
 - Every use of the window starts in `_ready` (pause, countdown, remember the user's window) and ends in `_give_back`, which switches back only if Kilo is still in front.
-- Bug sweeps run as a second queue in the same engine: one part (about 450 added lines, a file with its test) per agent, done when the agent's last message is a finished report. Agents must not edit; the report warns if project files changed and names files an agent did not get to. Progress is per commit, so a restart resumes and the same commit is not swept twice.
+- Bug sweeps run as a second queue in the same engine: one part (about 450 added lines, a file with its test) per agent, done when the agent's last message is a finished report. They use the lean Local Debug agent (`kilo-agents/local-debug.md`). Agents must not edit; the report warns if project files changed and names files an agent did not get to. Progress is per commit, so a restart resumes and the same commit is not swept twice.
 - Kilo's session database is opened read-only (tables session, message, part), for status only.
 
 ## Files
@@ -30,6 +30,7 @@
 - `ninfer.py` running model and concurrency
 - `engine.py` decides what to do each tick; takes fakes in tests
 - `sweep.py` what to sweep, the prompts, and the report
+- `estimate.py` how long the rest of the run takes
 - `notice.py` the on-screen countdown and symbol
 - `kilo_ui.py` the only file that touches the window
 - `app.py` GUI and settings

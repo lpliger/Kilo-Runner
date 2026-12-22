@@ -239,7 +239,7 @@ class KiloUI:
         item = self.wait(lambda: self.find(agent, RADIO), 4)
         if not item:
             self.expand("Select agent", BUTTON, False)
-            raise UIError('Kilo has no agent called "%s"' % agent)
+            raise UIError('Kilo has no agent called "%s". If its file is in ~/.config/kilo/agents, restart Kilo' % agent)
         if self.pat(item, "select").CurrentIsSelected:
             self.expand("Select agent", BUTTON, False)
         else:

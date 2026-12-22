@@ -2,7 +2,9 @@
 import ctypes
 import hashlib
 import json
+import math
 import os
+import sqlite3
 import sys
 import threading
 import time
@@ -18,6 +20,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 import engine
+import estimate
 import ninfer
 import queue_file
 import sweep
@@ -29,7 +32,7 @@ HERE = Path(__file__).resolve().parent
 CONFIG = HERE / "settings.json"
 COLORS = {engine.PENDING: "#9aa4b2", engine.RUNNING: "#5cb3ff", engine.DONE: "#5fd38d", engine.NEEDS_YOU: "#ffb454",
           engine.SKIPPED: "#6b7280"}
-AGENTS = ["Local", "Code", "Plan", "Ask", "Debug", ""]
+AGENTS = ["Local", "Code", "Plan", "Ask", "Debug", "Local Debug", ""]
 
 
 def load_config():
@@ -135,7 +138,7 @@ class SettingsDialog(QDialog):
             "warn_seconds": spin(0, 15, s.warn_seconds, " s before"),
             "switch_back": check("Go back to my app after sending", s.switch_back),
             "hold_on_problem": check("Start no new jobs while one needs me", s.hold_on_problem),
-            "sweeps": spin(0, 5, s.sweeps, " sweeps by the Debug agent"),
+            "sweeps": spin(0, 5, s.sweeps, " sweeps by the Local Debug agent"),
             "keep_awake": check("Keep the PC and screen awake while running", s.keep_awake),
             "alerts": check("Show a Windows notification when a job needs me", s.alerts),
         }
@@ -172,6 +175,9 @@ class Main(QMainWindow):
         self.filling = False
         self.pending_actions = []
         self.server_cache = (0, None)
+        self.took = {}                     # chat of a finished job -> minutes
+        self.parts = (-1, 0)               # (jobs done when counted, parts of one bug sweep)
+        self.counting = False
         self.sig = Signals()
         self.sig.changed.connect(self.refresh)
         self.sig.log.connect(self.add_log)
@@ -269,6 +275,7 @@ class Main(QMainWindow):
     def load_queue(self):
         path = self.queue_box.currentData()
         self.eng = self.sweep = None
+        self.parts = (-1, 0)
         self.table.setRowCount(0)
         if not path:
             self.info.setText("Choose a PROMPTS.md made by /local-handoff")
@@ -333,14 +340,67 @@ class Main(QMainWindow):
         srv, st = self.server(), [s.status for s in self.eng.states.values()]
         parts = ["%d of %d done" % (st.count(engine.DONE), len(st)), "%d running (limit %d)" % (st.count(engine.RUNNING), self.eng.limit()),
                  "ninfer: " + srv.model if srv else "ninfer is off"]
+        left, why = self.time_left()
+        parts += [left] if left else []
         parts += [x for x in (self.eng.waiting, self.eng.held and "held: " + self.eng.held) if x]
         self.info.setText("   ·   ".join(parts))
+        self.info.setToolTip(why)
         on = bool(self.worker)
         self.start_b.setEnabled(not on)
         self.pause_b.setEnabled(on)
         self.stop_b.setEnabled(on)
         self.queue_box.setEnabled(not on)
         self.workspace.setEnabled(not on)
+
+    def time_left(self):
+        """(text for the top line, how it was worked out)."""
+        eng, took, so_far = self.eng, {}, {}
+        states = [(n, s) for n, s in eng.states.items() if s.session and s.status in (engine.DONE, engine.RUNNING)]
+        try:
+            for n, s in states:
+                if s.status == engine.RUNNING or s.session not in self.took:
+                    span = eng.records.span(s.session)
+                    if not span:
+                        continue
+                    if s.status == engine.RUNNING:
+                        so_far[n] = (time.time() - span[0]) / 60
+                        continue
+                    self.took[s.session] = (span[1] - span[0]) / 60
+                took[n] = self.took[s.session]
+        except sqlite3.Error:
+            return "", ""
+        jobs = estimate.minutes_left(eng, took, so_far)
+        sweeps, status = 0, [s.status for s in eng.states.values()]
+        done = status.count(engine.DONE)
+        if self.settings.sweeps and not self.sweep and all(
+                s.selected or s.status in (engine.DONE, engine.SKIPPED) for s in eng.states.values()):
+            self.count_parts(done)
+            if self.parts[1]:              # the jobs still to come add code too
+                parts = math.ceil(self.parts[1] * len(status) / max(1, self.parts[0]))
+                sweeps = estimate.sweep_minutes(parts, self.settings.sweeps, eng.limit())
+        if not jobs and (not sweeps or not self.worker):
+            return "", ""
+        text = "about %s left" % estimate.words(jobs + sweeps)
+        if self.worker and not eng.held and not eng.paused:
+            text += ", done around " + time.strftime("%H:%M", time.localtime(time.time() + 60 * (jobs + sweeps)))
+        why = "%s: %s" % ("Bug sweep" if self.sweep else "Jobs", estimate.words(jobs) if jobs else "done")
+        why += "\nBug sweeps after the jobs: %s (rough until the first parts are done)" % estimate.words(sweeps) if sweeps else ""
+        k = estimate.pace(eng.jobs, took)
+        return text, why + ("\nFinished ones took %.1f times their planned time, which is counted in" % k if len(took) > 1 else "")
+
+    def count_parts(self, done):
+        """How many parts one sweep has now. It asks git about every job, so not in the window's own thread."""
+        if self.counting or not done or self.parts[0] == done:
+            return
+        self.counting, project, jobs = True, self.eng.project, self.eng.jobs
+
+        def count():
+            try:
+                self.parts = (done, len(sweep.make_jobs(project, jobs, 1)[0]))
+            except Exception:
+                self.parts = (done, 0)
+            self.counting = False
+        threading.Thread(target=count, daemon=True).start()
 
     def act(self, f):
         """Change engine state between the worker's steps, never during one."""

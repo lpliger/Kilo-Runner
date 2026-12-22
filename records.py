@@ -67,6 +67,11 @@ class Records:
                     return self._session(row)
         return None
 
+    def span(self, sid):
+        """(first, last) moment of a chat in seconds, or None."""
+        a, b = self._all("select min(time_created),max(time_updated) from message where session_id=?", (sid,))[0]
+        return (a / 1000, b / 1000) if a else None
+
     def last_text(self, sid):
         """What the newest message says, without the thinking; '' unless the agent wrote it."""
         m = self._all("select id,data from message where session_id=? order by time_created desc, id desc limit 1", (sid,))

@@ -37,7 +37,7 @@ class Settings:
     hold_on_problem: bool = True
     keep_awake: bool = True
     alerts: bool = True
-    sweeps: int = 0                      # bug sweeps by the Debug agent once every job is done
+    sweeps: int = 0                      # bug sweeps by the Local Debug agent once every job is done
 
 
 @dataclass
