@@ -1,8 +1,11 @@
 """Did a job really finish? Its DONE.md note plus a commit."""
+import json
 import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+
+import queue_file
 
 NO_WINDOW = 0x08000000
 
@@ -36,6 +39,19 @@ class Project:
 
     def branch(self):
         return git(self.folder, "rev-parse", "--abbrev-ref", "HEAD")
+
+    def last_commit(self):
+        return git(self.folder, "log", "-1", "--format=%h %s")
+
+    def back_up(self, folder):
+        """Copy the current branch's history to a bare repository in another place. Never overwrites: a rewritten history fails."""
+        to, branch = Path(folder) / (self.folder.name + ".git"), self.branch()
+        for args in ([["init", "-q", "--bare", str(to)]] if not (to / "HEAD").is_file() else []) + [
+                ["-C", str(self.folder), "push", "-q", str(to), "refs/heads/%s:refs/heads/%s" % (branch, branch)]]:
+            r = subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
+                               stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+            if r.returncode:
+                raise RuntimeError((r.stderr or r.stdout).strip()[:300])
 
     def dirty(self):
         return bool(git(self.folder, "status", "--porcelain", "--untracked-files=no"))
@@ -88,3 +104,26 @@ class Project:
     def already_done(self, job):
         """Finished before the runner looked: its note is there and so is its commit."""
         return bool(self.commit_of(job))
+
+
+def queue_problems(path):
+    """Why this queue could not start by itself, as a list of sentences."""
+    try:
+        queue_file.load(path)
+    except (OSError, ValueError) as e:
+        return ["it cannot be read: %s" % e]
+    p, out = Project(path), []
+    if not p.head():
+        out.append("its project has no git history")
+    conf = p.jobs_dir / "job.json"
+    if conf.is_file():
+        try:
+            want = json.loads(conf.read_text(encoding="utf-8-sig")).get("branch", "")
+        except ValueError:
+            want = ""
+            out.append("job.json cannot be read")
+        if want and want != p.branch():
+            out.append("the project is on branch %s, but the queue needs %s" % (p.branch() or "(none)", want))
+    if p.dirty():
+        out.append("the project has uncommitted changes")
+    return out

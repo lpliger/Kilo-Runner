@@ -15,22 +15,24 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QPalette
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
-                               QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
+                               QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox,
                                QPlainTextEdit, QPushButton, QSpinBox, QSplitter, QStyle, QSystemTrayIcon, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 import engine
 import estimate
+import guard
 import ninfer
+import phone
 import queue_file
 import sweep
-from evidence import Project
+from evidence import Project, queue_problems
 from notice import Notices
 from records import Records
 
 HERE = Path(__file__).resolve().parent
 CONFIG = HERE / "settings.json"
-COLORS = {engine.PENDING: "#9aa4b2", engine.RUNNING: "#5cb3ff", engine.DONE: "#5fd38d", engine.NEEDS_YOU: "#ffb454",
+COLORS = {engine.PENDING: "#9aa4b2", engine.RUNNING: "#5cb3ff", engine.DONE: "#5fd38d", engine.NEEDS_YOU: "#ffb454", engine.ASIDE: "#ff8f70",
           engine.SKIPPED: "#6b7280"}
 AGENTS = ["Local", "Code", "Plan", "Ask", "Debug", "Local Debug", ""]
 
@@ -56,9 +58,10 @@ class Signals(QObject):
 class Worker(threading.Thread):
     """Owns the engine and the only KiloUI while the queue runs."""
 
-    def __init__(self, eng, lock, signals, settings):
+    def __init__(self, eng, lock, signals, settings, watch, long_step):
         super().__init__(daemon=True)
         self.eng, self.lock, self.signals, self.settings = eng, lock, signals, settings
+        self.watch, self.long_step = watch, long_step      # both only used in a long-range run
         self.stop = threading.Event()
 
     def run(self):
@@ -67,16 +70,24 @@ class Worker(threading.Thread):
             from kilo_ui import KiloUI
             self.eng.ui = KiloUI(lambda: self.settings.user_idle_seconds, self.signals.log.emit, self.stop.is_set,
                                  lambda: self.settings.warn_seconds, self.signals.notice.emit,
-                                 lambda: self.settings.switch_back)
+                                 lambda: self.settings.switch_back, lambda: self.settings.long_range)
             failures = 0
             while not self.stop.is_set():
                 if self.settings.keep_awake:   # system + display, so the screen does not lock from idling
                     ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 1 | 2)
                 try:
                     with self.lock:
+                        if self.settings.long_range and not self.eng.paused:
+                            self.watch.look(self.eng)
                         self.eng.tick()
                         over = self.eng.finished()
+                    if self.settings.long_range:
+                        self.long_step(self.eng)
                     failures = 0
+                except guard.GiveUp as e:
+                    why = "stopped to be safe: %s" % e
+                    self.signals.alert.emit("The runner " + why)
+                    break
                 except Exception as e:         # e.g. Kilo's database busy for a moment
                     failures += 1
                     self.signals.log.emit("Problem (%d of 5): %s" % (failures, e))
@@ -124,6 +135,11 @@ class SettingsDialog(QDialog):
             b.setChecked(value)
             return b
 
+        def line(value, hint=""):
+            b = QLineEdit(value)
+            b.setPlaceholderText(hint)
+            return b
+
         agents = AGENTS if s.agent in AGENTS else [s.agent] + AGENTS
         self.w = {
             "concurrency_mode": combo([("Follow ninfer's parallel tasks", "ninfer"), ("Use my number", "manual")], s.concurrency_mode),
@@ -141,15 +157,29 @@ class SettingsDialog(QDialog):
             "sweeps": spin(0, 5, s.sweeps, " sweeps by the Local Debug agent"),
             "keep_awake": check("Keep the PC and screen awake while running", s.keep_awake),
             "alerts": check("Show a Windows notification when a job needs me", s.alerts),
+            "backup_dir": line(s.backup_dir, "a folder on another disk; empty = no backup"),
+            "ntfy_url": line(s.ntfy_url),
+            "ntfy_topic": line(s.ntfy_topic),
+            "daily_message": check('Send a quiet "still running" message once a day', s.daily_message),
         }
+        self.token = line("", "saved; type to replace" if phone.token() else "none yet")
+        self.token.setEchoMode(QLineEdit.Password)
+        test = QPushButton("Save login and send a test")
+        test.clicked.connect(self.test_phone)
         labels = {"concurrency_mode": "Concurrent tasks", "concurrency": "My number (also used if ninfer is off)",
                   "model_mode": "Model", "agent": "Agent mode", "max_continues": 'Send "continue" at most',
                   "settle_seconds": "Agent counts as stopped after",
                   "stall_minutes": "Alert me after no activity for", "user_idle_seconds": "Wait until I have not typed for",
                   "sweeps": "Look for bugs in what the jobs added",
-                  "warn_seconds": "Warn me that Kilo is coming to the front"}
+                  "warn_seconds": "Warn me that Kilo is coming to the front",
+                  "backup_dir": "Back up git history after each merge", "ntfy_url": "Phone alerts: ntfy server",
+                  "ntfy_topic": "Phone alerts: topic"}
         for k, w in self.w.items():
+            if k == "backup_dir":
+                form.addRow(QLabel("<b>Only in long-range runs</b>"))
             form.addRow(labels.get(k, ""), w)
+        form.addRow("Phone alerts: login token", self.token)
+        form.addRow("", test)
         b = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         b.accepted.connect(self.accept)
         b.rejected.connect(self.reject)
@@ -157,10 +187,73 @@ class SettingsDialog(QDialog):
         v.addLayout(form)
         v.addWidget(b)
 
+    def save_token(self):
+        if self.token.text().strip():
+            phone.save_token(self.token.text().strip())
+            self.token.clear()
+            self.token.setPlaceholderText("saved; type to replace")
+
+    def test_phone(self):
+        self.save_token()
+        s = engine.Settings(ntfy_url=self.w["ntfy_url"].text().strip(), ntfy_topic=self.w["ntfy_topic"].text().strip())
+        try:
+            phone.post(s, "Kilo Runner", "Test message. Alerts will arrive here.")
+            QMessageBox.information(self, "Kilo Runner", "Sent. Check your phone.")
+        except Exception as e:
+            QMessageBox.warning(self, "Kilo Runner", "Not sent: %s" % e)
+
     def apply(self):
+        self.save_token()
         for k, w in self.w.items():
-            setattr(self.s, k, w.currentData() if isinstance(w, QComboBox) else
+            setattr(self.s, k, w.currentData() if isinstance(w, QComboBox) else w.text().strip() if isinstance(w, QLineEdit) else
                     w.isChecked() if isinstance(w, QCheckBox) else w.value())
+
+
+class QueuesDialog(QDialog):
+    """Which queues to start, in order, when the current one ends."""
+
+    def __init__(self, paths, known, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Next queues")
+        self.resize(720, 340)
+        self.list = QListWidget()
+        self.list.setDragDropMode(QListWidget.InternalMove)
+        for p in paths:
+            self.add(p)
+        self.pick = QComboBox()
+        for name, p in known:
+            self.pick.addItem(name, p)
+        add, browse, away = QPushButton("Add"), QPushButton("Browse…"), QPushButton("Remove")
+        add.clicked.connect(lambda: self.pick.currentData() and self.add(self.pick.currentData()))
+        browse.clicked.connect(self.browse)
+        away.clicked.connect(lambda: self.list.takeItem(self.list.currentRow()))
+        row = QHBoxLayout()
+        for w in (self.pick, add, browse, away):
+            row.addWidget(w)
+        b = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        b.accepted.connect(self.accept)
+        b.rejected.connect(self.reject)
+        v = QVBoxLayout(self)
+        v.addWidget(QLabel("When the current queue ends, these start one after another. Drag to change the order."))
+        v.addWidget(self.list)
+        v.addLayout(row)
+        v.addWidget(b)
+
+    def add(self, path):
+        self.list.addItem(path)
+        problems = queue_problems(path)
+        if problems:
+            it = self.list.item(self.list.count() - 1)
+            it.setForeground(QColor("#ffb454"))
+            it.setToolTip("Not ready now: " + "; ".join(problems))
+
+    def browse(self):
+        p, _ = QFileDialog.getOpenFileName(self, "Choose a PROMPTS.md", str(HERE.parent), "Prompts (PROMPTS*.md);;Markdown (*.md)")
+        if p:
+            self.add(str(Path(p)))
+
+    def paths(self):
+        return [self.list.item(i).text() for i in range(self.list.count())]
 
 
 class Main(QMainWindow):
@@ -172,7 +265,7 @@ class Main(QMainWindow):
         self.eng = self.worker = self.sweeps = None
         self.path = ""
         self.lock = threading.Lock()       # held by the worker during a step
-        self.filling = False
+        self.filling = self.closing = False
         self.pending_actions = []
         self.server_cache = (0, None)
         self.took = {}                     # chat of a finished job -> minutes
@@ -182,6 +275,9 @@ class Main(QMainWindow):
         self.sig.changed.connect(self.refresh)
         self.sig.log.connect(self.add_log)
         self.sig.alert.connect(self.show_alert)
+        self.phone = phone.Phone(self.settings, self.sig.log.emit)
+        self.watch = None
+        self.merged, self.daily, self.stuck = None, time.time(), ("", 0)       # used by long_step
         self.sig.ended.connect(self.ended)
         self.notice = Notices()
         self.sig.notice.connect(self.notice.tell)
@@ -198,6 +294,14 @@ class Main(QMainWindow):
             top.addWidget(w, stretch)
 
         self.start_b, self.pause_b, self.stop_b, set_b = (QPushButton(t) for t in ("Start", "Pause", "Stop", "Settings"))
+        self.long_b, self.next_b = QPushButton(), QPushButton()
+        self.long_b.setCheckable(True)
+        self.long_b.setChecked(self.settings.long_range)
+        self.long_b.toggled.connect(self.set_long_range)
+        self.long_b.setToolTip("For runs of several days with nobody there: a failed job gets up to 3 fresh chats, then the rest goes on\n"
+                               "without it; hung programs are restarted; merges are backed up; trouble goes to your phone.\n"
+                               "Turning it off brings your earlier settings back.")
+        self.next_b.clicked.connect(self.edit_queues)
         self.pause_b.setCheckable(True)
         self.start_b.clicked.connect(self.start)
         self.pause_b.clicked.connect(self.pause)
@@ -207,7 +311,7 @@ class Main(QMainWindow):
         self.stop_b.setToolTip("Stop the runner. Agents already working in Kilo carry on; Start picks them up again.")
         self.info = QLabel()
         buttons = QHBoxLayout()
-        for w in (self.start_b, self.pause_b, self.stop_b, set_b):
+        for w in (self.start_b, self.pause_b, self.stop_b, set_b, self.long_b, self.next_b):
             buttons.addWidget(w)
         buttons.addSpacing(16)
         buttons.addWidget(self.info, 1)
@@ -322,6 +426,9 @@ class Main(QMainWindow):
         self.filling = False
 
     def refresh(self):
+        self.next_b.setText("Next queues (%d)" % len(self.settings.next_queues))
+        self.long_b.setText("Long-range jobs: %s" % ("on" if self.settings.long_range else "off"))
+        self.long_b.setStyleSheet("color: #7fd18b; font-weight: bold" if self.settings.long_range else "")
         if not self.eng:
             return
         while self.pending_actions and self.lock.acquire(blocking=False):
@@ -452,8 +559,21 @@ class Main(QMainWindow):
                          % self.settings.concurrency)
         if self.eng.project.dirty() and not self.eng.running():
             notes.append("The project has uncommitted changes. The agents would work on top of them.")
+        for p in self.settings.next_queues:
+            notes += ["Next queue %s: %s." % (Path(p).parent.parent.name, "; ".join(x)) for x in [queue_problems(p)] if x]
+            stop = queue_file.check_point(p) if Path(p).is_file() else None
+            if stop:
+                notes.append("Next queue %s says to stop for a Check after job %02d, so only the jobs up to there will run."
+                             % (Path(p).parent.parent.name, stop))
+        if self.settings.long_range and not self.settings.backup_dir:
+            notes.append("No backup folder is set, so merges will not be backed up.")
+        if self.settings.long_range and not phone.token():
+            notes.append("No phone login is saved, so alerts may not reach your phone. Settings has a test button.")
         if notes and QMessageBox.question(self, "Kilo Runner", "\n\n".join(notes) + "\n\nStart anyway?") != QMessageBox.Yes:
             return
+        self.begin()
+
+    def begin(self):
         self.save_config()
         self.eng.workspace, self.eng.paused = self.workspace.text().strip(), False
         self.pause_b.setChecked(False)
@@ -461,9 +581,68 @@ class Main(QMainWindow):
         self.run_worker()
 
     def run_worker(self):
-        self.worker = Worker(self.eng, self.lock, self.sig, self.settings)
+        self.watch = guard.Guard(ninfer.Control(lambda: self.settings.ninfer_script), guard.KiloApp(), self.settings,
+                                 log=self.sig.log.emit, alert=self.sig.alert.emit)
+        self.merged, self.daily, self.stuck = None, time.time(), ("", time.time())
+        self.worker = Worker(self.eng, self.lock, self.sig, self.settings, self.watch, self.long_step)
         self.worker.start()
         self.refresh()
+
+    def long_step(self, eng):
+        """After each step of a long-range run, in the worker's thread: backup, daily message, and "it is stuck waiting"."""
+        merged = {j.number for j in self.sweeps.queue if eng.states[j.number].status == engine.DONE}
+        if self.settings.backup_dir and merged != self.merged:
+            try:
+                self.sweeps.project.back_up(self.settings.backup_dir)
+                if self.merged is None:
+                    self.sig.log.emit("Git history backed up to " + self.settings.backup_dir)
+            except Exception as e:
+                self.sig.alert.emit("The backup failed, the run goes on: %s" % e)
+        self.merged = merged
+        now, why = time.time(), eng.waiting
+        if not why or why != self.stuck[0]:
+            self.stuck = (why, now)
+        elif self.stuck[1] and now - self.stuck[1] > 3600:
+            self.stuck = (why, 0)          # say it once
+            self.sig.alert.emit("Nothing could be sent to Kilo for an hour: " + why)
+        if self.settings.daily_message and now - self.daily > 24 * 3600:
+            self.daily = now
+            self.phone.send("Kilo Runner: still running", phone.report(eng, self.sweeps.queue, self.sweeps.project), True)
+
+    def set_long_range(self, on):
+        self.settings.set_long_range(on)   # the running engine shares this object
+        self.save_config()
+        self.add_log("Long-range jobs: %s" % ("on" if on else "off, your earlier settings are back"))
+        self.refresh()
+
+    def edit_queues(self):
+        known = [(self.queue_box.itemText(i), self.queue_box.itemData(i)) for i in range(self.queue_box.count())]
+        d = QueuesDialog(self.settings.next_queues, known, self)
+        if d.exec():
+            self.settings.next_queues = d.paths()
+            self.save_config()
+            self.refresh()
+
+    def start_next(self):
+        """The current queue has ended: start the first listed queue that is ready."""
+        while self.settings.next_queues:
+            path = self.settings.next_queues.pop(0)
+            self.save_config()
+            name, problems = Path(path).parent.parent.name, queue_problems(path)
+            if problems:
+                self.show_alert("Next queue %s was skipped: %s" % (name, "; ".join(problems)))
+                continue
+            if self.queue_box.findData(path) < 0:
+                self.queue_box.addItem(name, path)
+            if self.queue_box.currentData() == path:
+                self.load_queue()
+            else:
+                self.queue_box.setCurrentIndex(self.queue_box.findData(path))      # this loads it
+            if not self.eng:
+                self.show_alert("Next queue %s was skipped: it could not be loaded" % name)
+                continue
+            self.add_log("Next queue: " + name)
+            return self.begin()
 
     def pause(self):
         self.eng.paused = self.pause_b.isChecked()
@@ -484,6 +663,8 @@ class Main(QMainWindow):
                     and self.eng.states[j.number].status != engine.DONE]
             self.show_alert("All selected jobs are done" if not left else "Finished what it could. Not done: "
                             + ", ".join("%02d" % n for n in left))
+        if why == "finished" and not self.closing:
+            self.start_next()
         self.refresh()
 
     def show_report(self):
@@ -512,13 +693,23 @@ class Main(QMainWindow):
 
     def add_log(self, t):
         self.log.appendPlainText(time.strftime("%H:%M:%S  ") + t)
+        if self.settings.long_range:       # the window's log is gone after a crash
+            try:
+                with open(HERE / "state" / "long-range.log", "a", encoding="utf-8") as f:
+                    f.write(time.strftime("%Y-%m-%d %H:%M:%S  ") + t + "\n")
+            except OSError:
+                pass
 
     def show_alert(self, t):
+        self.add_log("Alert: " + t)
+        if self.settings.long_range:
+            self.phone.send("Kilo Runner", t + ("\n\n" + phone.report(self.eng, self.sweeps.queue, self.sweeps.project) if self.eng else ""))
         if self.settings.alerts:
             self.tray.showMessage("Kilo Runner", t, QSystemTrayIcon.Information, 15000)
             QApplication.alert(self)
 
     def closeEvent(self, e):
+        self.closing = True
         if self.worker:
             self.worker.stop.set()
             self.worker.join(20)

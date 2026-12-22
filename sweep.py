@@ -193,7 +193,11 @@ class Sweeps:
 
     # ---- planning
     def queue_done(self, eng):
-        return all(eng.states[j.number].status in (engine.DONE, engine.SKIPPED) for j in self.queue)
+        return all(self._over(eng, j) for j in self.queue)
+
+    def _over(self, eng, job):
+        """In a long-range run a job that was set aside, and whatever waits for it, does not hold up the check of the rest."""
+        return eng.given_up(job.number) if self.settings.long_range else eng.states[job.number].status in (engine.DONE, engine.SKIPPED)
 
     def more(self, eng):
         """The engine asks this before it starts anything."""
@@ -205,7 +209,7 @@ class Sweeps:
             self.data["sweeps"] = want
             self._save()
         busy = [j for j in self.queue if eng.states[j.number].status == engine.RUNNING]
-        if not want or any(eng.states[j.number].status not in (engine.DONE, engine.SKIPPED, engine.RUNNING) for j in self.queue):
+        if not want or any(j not in busy and not self._over(eng, j) for j in self.queue):
             return
         now = (want, tuple(j.number for j in busy))
         if now == self.seen or busy and len(eng.running()) >= eng.limit():

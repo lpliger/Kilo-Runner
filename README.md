@@ -12,6 +12,12 @@ Needs Windows, Python and `pip install PySide6 comtypes pywin32 psutil`.
 - The line at the top shows about how long is left, bug sweeps included. It starts from the times in the queue and corrects itself as jobs finish; hover over it for the details.
 - **Needs you**: right-click the job to keep going, start again, mark as done or skip.
 - A job is done when its agent has stopped, `DONE.md` has its note and git has its commit.
+- **Long-range jobs** (button): for runs of several days with nobody there. Turning it off brings your earlier settings back. While it is on:
+  - A failed job gets up to 3 fresh chats of at most 2 hours each, then it is set aside and everything that does not need it goes on. A chat that ran out of context is continued and is not a try.
+  - A watchdog looks once a minute whether ninfer really produces tokens and whether Kilo is alive, restarts what hangs, and lets the agents carry on. After 3 restarts without a finished job it stops and tells you. ninfer is restarted with the settings file it was running, through the script named in `settings.json` (`ninfer_script`).
+  - After every merge the git history is copied to a bare repository in the backup folder. Trouble, the end of the run and a quiet daily message go to your phone through an [ntfy](https://ntfy.sh) server; the login token is kept in Windows Credential Manager.
+  - Text left in Kilo's message box is cleared, so do not leave a draft there. It does not survive a restart of the PC.
+- **Next queues**: `PROMPTS.md` files to start, in order, when the current queue ends. One that is on the wrong branch or has uncommitted changes is skipped with an alert. Stop does not go on to the next one.
 - Progress is in `state/`, settings in `settings.json`. Rules and design: `docs/DESIGN.md`.
 
 ## The `/local-handoff` skill

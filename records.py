@@ -72,6 +72,13 @@ class Records:
         a, b = self._all("select min(time_created),max(time_updated) from message where session_id=?", (sid,))[0]
         return (a / 1000, b / 1000) if a else None
 
+    def tool_running(self, sid):
+        """True while a tool of the newest message has not finished, e.g. a build."""
+        m = self._all("select id from message where session_id=? order by time_created desc, id desc limit 1", (sid,))
+        rows = self._all("select data from part where message_id=?", m[0]) if m else []
+        return any(p.get("type") == "tool" and (p.get("state") or {}).get("status") in ("running", "pending")
+                   for p in (json.loads(d) for (d,) in rows))
+
     def last_text(self, sid):
         """What the newest message says, without the thinking; '' unless the agent wrote it."""
         m = self._all("select id,data from message where session_id=? order by time_created desc, id desc limit 1", (sid,))

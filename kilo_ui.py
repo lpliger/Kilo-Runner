@@ -53,11 +53,12 @@ def screen_locked():
 
 class KiloUI:
     def __init__(self, user_idle=lambda: 3, log=print, stopping=lambda: False, warn=lambda: 0,
-                 notice=lambda seconds: None, switch_back=lambda: False):
+                 notice=lambda seconds: None, switch_back=lambda: False, alone=lambda: False):
         comtypes.CoInitialize()
         self.uia = comtypes.client.CreateObject(U.CUIAutomation, interface=U.IUIAutomation)
         self.user_idle, self.log, self.stopping = user_idle, log, stopping
         self.warn, self.switch_back = warn, switch_back
+        self.alone = alone                 # nobody is there: clear text left in the message box
         self.notice = notice               # seconds left; 0 = Kilo is being used now; -1 = over
         self.root = None
         self.before = None                 # (window the user was in, was Kilo minimized)
@@ -293,6 +294,8 @@ class KiloUI:
 
     # ---- typing and sending
     def _type(self, text):
+        if self.box_text().strip() and self.alone():
+            self._clear_box()
         if self.box_text().strip():
             raise UIError("the message box already has text in it; send or clear it")
         old = None
@@ -320,6 +323,15 @@ class KiloUI:
                 self._clipboard(old)
         if not ok:
             raise UIUnsure("the message box does not hold the right text; nothing was sent. Clear it in Kilo, then retry")
+
+    def _clear_box(self):
+        self.message_box().SetFocus()
+        if not self.wait(lambda: win32gui.GetForegroundWindow() == self.hwnd
+                         and self.uia.GetFocusedElement().CurrentName == "Message input", 2):
+            return
+        for key, up in ((win32con.VK_CONTROL, 0), (0x41, 0), (0x41, 2), (win32con.VK_CONTROL, 2), (win32con.VK_BACK, 0), (win32con.VK_BACK, 2)):
+            win32api.keybd_event(key, 0, up, 0)
+        self.wait(lambda: not self.box_text().strip(), 2)
 
     @staticmethod
     def _clipboard(text):
@@ -415,6 +427,20 @@ class KiloUI:
             raise UIError("its session was not found in Kilo's sidebar")
         if not self._show_tab([chat]):
             raise UIError("no open tab shows " + chat[1])
+
+    def stop_agent(self, chat, chats, names):
+        """Press Stop in one job's chat. An agent that has already stopped has no such button."""
+        try:
+            self.show_chat(chat, chats, names)
+            b = self.wait(lambda: self.find("Stop generating", BUTTON), 3)
+            if b:
+                self.press(b)
+                if not self.wait(lambda: not self.find("Stop generating", BUTTON), 15):
+                    raise UIError("the agent did not stop")
+        except comtypes.COMError as e:
+            raise UIError("Kilo's window changed while it was being used (%s)" % (e.text or e.hresult))
+        finally:
+            self._give_back()
 
     def send_continue(self, chat, chats, names):
         try:
