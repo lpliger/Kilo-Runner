@@ -37,7 +37,7 @@ class Settings:
     hold_on_problem: bool = True
     keep_awake: bool = True
     alerts: bool = True
-    sweeps: int = 0                      # bug sweeps by the Local Debug agent once every job is done
+    sweeps: int = 0                      # bug sweeps by the Local Debug agent once no job is left to start
 
 
 @dataclass
@@ -66,6 +66,7 @@ class Engine:
         self.by_number = {j.number: j for j in jobs}
         self.states = {j.number: State() for j in jobs}
         self.paused = False
+        self.more = None           # asked before each start; may add() jobs, e.g. bug sweep parts
         self.held = ""             # why nothing new is started
         self.waiting = ""          # why the window cannot be used right now
         self.work_session = ""
@@ -89,6 +90,12 @@ class Engine:
             tmp.write_text(json.dumps({"work_session": self.work_session,
                                        "jobs": {k: asdict(v) for k, v in self.states.items()}}, indent=1), encoding="utf-8")
             tmp.replace(p)
+
+    def add(self, jobs):
+        """New jobs at the end of the list. Replaces the containers, because the window reads them from its own thread."""
+        self.by_number = {**self.by_number, **{j.number: j for j in jobs}}
+        self.states = {**self.states, **{j.number: State() for j in jobs}}
+        self.jobs = self.jobs + jobs
 
     def mark_finished_earlier(self):
         for j in self.jobs:
@@ -123,7 +130,7 @@ class Engine:
 
     def finished(self):
         """Nothing running and nothing left that could ever start."""
-        return not self.running() and not any(
+        return not self.running() and not (self.paused and self.more) and not any(
             s.status == PENDING and s.selected and not self.blocked_by(self.by_number[n]) for n, s in self.states.items())
 
     # ---- one step
@@ -146,7 +153,7 @@ class Engine:
 
     def _watch(self, job):
         s, now = self.states[job.number], self.clock()
-        if len(self.running()) > 1:
+        if any(r is not job and not r.reads_only for r in self.running()):
             s.shared = True
         st = self.records.status(s.session)
         if st.kind == "question":
@@ -215,6 +222,8 @@ class Engine:
         self.held = ("job %02d needs you" % problems[0]) if problems and self.settings.hold_on_problem else ""
         if self.held:
             return
+        if self.more:
+            self.more(self)
         for job in self.jobs:
             if len(self.running()) >= self.limit():
                 return
@@ -248,10 +257,10 @@ class Engine:
             return self._problem(job, "the prompt was sent but Kilo recorded no new chat for it")
         s.session, s.work_session, s.baseline = found.id, found.work_session, base
         s.last_seen, s.nudged_after_note, s.stall_alerted = "", False, False
-        s.shared = bool(self.running())
+        s.shared = any(not r.reads_only for r in self.running())
         s.status, s.detail = RUNNING, "working"
         for r in self.running():
-            if r is not job:
+            if r is not job and not job.reads_only:
                 self.states[r.number].shared = True
         if Path(found.directory).resolve() != Path(self.project.folder).resolve():
             return self._problem(job, "it started in the wrong folder (%s). Stop it in Kilo and check the workspace name" % found.directory)

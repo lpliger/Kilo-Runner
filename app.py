@@ -25,7 +25,7 @@ import ninfer
 import queue_file
 import sweep
 from evidence import Project
-from notice import Notice
+from notice import Notices
 from records import Records
 
 HERE = Path(__file__).resolve().parent
@@ -146,7 +146,7 @@ class SettingsDialog(QDialog):
                   "model_mode": "Model", "agent": "Agent mode", "max_continues": 'Send "continue" at most',
                   "settle_seconds": "Agent counts as stopped after",
                   "stall_minutes": "Alert me after no activity for", "user_idle_seconds": "Wait until I have not typed for",
-                  "sweeps": "Look for bugs when every job is done",
+                  "sweeps": "Look for bugs in what the jobs added",
                   "warn_seconds": "Warn me that Kilo is coming to the front"}
         for k, w in self.w.items():
             form.addRow(labels.get(k, ""), w)
@@ -169,7 +169,7 @@ class Main(QMainWindow):
         self.setWindowTitle("Kilo Runner")
         self.resize(1080, 760)
         self.settings, last, self.workspaces = load_config()
-        self.eng = self.worker = self.sweep = None
+        self.eng = self.worker = self.sweeps = None
         self.path = ""
         self.lock = threading.Lock()       # held by the worker during a step
         self.filling = False
@@ -183,7 +183,7 @@ class Main(QMainWindow):
         self.sig.log.connect(self.add_log)
         self.sig.alert.connect(self.show_alert)
         self.sig.ended.connect(self.ended)
-        self.notice = Notice()
+        self.notice = Notices()
         self.sig.notice.connect(self.notice.tell)
 
         self.queue_box = QComboBox()
@@ -274,7 +274,7 @@ class Main(QMainWindow):
 
     def load_queue(self):
         path = self.queue_box.currentData()
-        self.eng = self.sweep = None
+        self.eng = self.sweeps = None
         self.parts = (-1, 0)
         self.table.setRowCount(0)
         if not path:
@@ -292,8 +292,11 @@ class Main(QMainWindow):
         key = hashlib.sha1((path + "\0".join(j.title + j.prompt for j in jobs)).encode()).hexdigest()[:12]
         state = HERE / "state" / ("%s-%s.json" % (project.folder.name, key))
         fresh = not state.is_file()
-        self.eng = engine.Engine(jobs, project, Records(), None, self.settings, self.server, self.workspace.text(), state,
-                                 log=self.sig.log.emit, alert=self.sig.alert.emit)
+        records = Records()
+        self.sweeps = sweep.Sweeps(project, records, jobs, self.settings, state.with_name(state.stem + "-sweeps.json"), self.sig.log.emit)
+        self.eng = engine.Engine(jobs + self.sweeps.jobs, self.sweeps, records, None, self.settings, self.server,
+                                 self.workspace.text(), state, log=self.sig.log.emit, alert=self.sig.alert.emit)
+        self.eng.more = self.sweeps.more
         self.eng.mark_finished_earlier()
         stop = queue_file.check_point(path)
         if fresh and stop:
@@ -306,8 +309,9 @@ class Main(QMainWindow):
 
     def build_table(self):
         self.filling = True
-        self.table.setRowCount(len(self.eng.jobs))
-        for r, j in enumerate(self.eng.jobs):
+        jobs = self.eng.jobs
+        self.table.setRowCount(len(jobs))
+        for r, j in enumerate(jobs):
             box = QTableWidgetItem()
             box.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
             self.table.setItem(r, 0, box)
@@ -326,8 +330,10 @@ class Main(QMainWindow):
                 self.eng.save()
             finally:
                 self.lock.release()
+        if self.table.rowCount() != len(self.eng.jobs):
+            self.build_table()             # sweep parts were added
         self.filling = True
-        for r, j in enumerate(self.eng.jobs):
+        for r, j in enumerate(self.eng.jobs[:self.table.rowCount()]):
             s = self.eng.states[j.number]
             self.table.item(r, 0).setCheckState(Qt.Checked if s.selected else Qt.Unchecked)
             self.table.item(r, 4).setText(s.status)
@@ -337,8 +343,11 @@ class Main(QMainWindow):
             self.table.item(r, 6).setText(d)
             self.table.item(r, 6).setToolTip(d)
         self.filling = False
-        srv, st = self.server(), [s.status for s in self.eng.states.values()]
-        parts = ["%d of %d done" % (st.count(engine.DONE), len(st)), "%d running (limit %d)" % (st.count(engine.RUNNING), self.eng.limit()),
+        srv, st = self.server(), {n: s.status for n, s in self.eng.states.items()}
+        done = lambda js: (sum(st[j.number] == engine.DONE for j in js), len(js))
+        checks = [j for j in self.eng.jobs if j.reads_only]
+        parts = ["%d of %d jobs done" % done(self.sweeps.queue), *(["%d of %d sweep parts done" % done(checks)] if checks else []),
+                 "%d running (limit %d)" % (len(self.eng.running()), self.eng.limit()),
                  "ninfer: " + srv.model if srv else "ninfer is off"]
         left, why = self.time_left()
         parts += [left] if left else []
@@ -370,33 +379,35 @@ class Main(QMainWindow):
         except sqlite3.Error:
             return "", ""
         jobs = estimate.minutes_left(eng, took, so_far)
-        sweeps, status = 0, [s.status for s in eng.states.values()]
+        sweeps, mine = 0, [eng.states[j.number] for j in self.sweeps.queue]
+        status = [s.status for s in mine]
         done = status.count(engine.DONE)
-        if self.settings.sweeps and not self.sweep and all(
-                s.selected or s.status in (engine.DONE, engine.SKIPPED) for s in eng.states.values()):
+        if self.settings.sweeps and not self.sweeps.complete and all(
+                s.selected or s.status in (engine.DONE, engine.SKIPPED) for s in mine):
             self.count_parts(done)
             if self.parts[1]:              # the jobs still to come add code too
                 parts = math.ceil(self.parts[1] * len(status) / max(1, self.parts[0]))
-                sweeps = estimate.sweep_minutes(parts, self.settings.sweeps, eng.limit())
+                left = max(0, parts * self.settings.sweeps - len(self.sweeps.jobs))
+                sweeps = estimate.sweep_minutes(left, 1, eng.limit())
         if not jobs and (not sweeps or not self.worker):
             return "", ""
         text = "about %s left" % estimate.words(jobs + sweeps)
         if self.worker and not eng.held and not eng.paused:
             text += ", done around " + time.strftime("%H:%M", time.localtime(time.time() + 60 * (jobs + sweeps)))
-        why = "%s: %s" % ("Bug sweep" if self.sweep else "Jobs", estimate.words(jobs) if jobs else "done")
-        why += "\nBug sweeps after the jobs: %s (rough until the first parts are done)" % estimate.words(sweeps) if sweeps else ""
-        k = estimate.pace(eng.jobs, took)
-        return text, why + ("\nFinished ones took %.1f times their planned time, which is counted in" % k if len(took) > 1 else "")
+        why = "In the list: %s" % (estimate.words(jobs) if jobs else "done")
+        why += "\nBug sweep parts still to be added: %s (rough until the first parts are done)" % estimate.words(sweeps) if sweeps else ""
+        k = estimate.pace(self.sweeps.queue, took)
+        return text, why + ("\nFinished jobs took %.1f times their planned time, which is counted in" % k if k != 1 else "")
 
     def count_parts(self, done):
         """How many parts one sweep has now. It asks git about every job, so not in the window's own thread."""
         if self.counting or not done or self.parts[0] == done:
             return
-        self.counting, project, jobs = True, self.eng.project, self.eng.jobs
+        self.counting, project, jobs = True, self.sweeps.project, self.sweeps.queue
 
         def count():
             try:
-                self.parts = (done, len(sweep.make_jobs(project, jobs, 1)[0]))
+                self.parts = (done, len(sweep.split(sweep.added(project, jobs)[1])))
             except Exception:
                 self.parts = (done, 0)
             self.counting = False
@@ -466,43 +477,21 @@ class Main(QMainWindow):
         self.worker = None
         self.notice.hide()
         self.add_log("Runner " + why)
-        if why == "finished" and self.sweep:
+        if why == "finished" and self.settings.sweeps and self.sweeps.jobs and self.sweeps.queue_done(self.eng):
             self.show_report()
-        elif why == "finished" and self.settings.sweeps and all(
-                s.status in (engine.DONE, engine.SKIPPED) for s in self.eng.states.values()):
-            self.start_sweeps()
         elif why == "finished":
-            left = [n for n, s in self.eng.states.items() if s.selected and s.status != engine.DONE]
+            left = [j.number for j in self.sweeps.queue if self.eng.states[j.number].selected
+                    and self.eng.states[j.number].status != engine.DONE]
             self.show_alert("All selected jobs are done" if not left else "Finished what it could. Not done: "
                             + ", ".join("%02d" % n for n in left))
         self.refresh()
 
-    # ---- bug sweeps
-    def start_sweeps(self):
-        """The queue is done: show the sweep's parts in the table and run them like jobs."""
-        try:
-            jobs, lines = sweep.make_jobs(self.eng.project, self.eng.jobs, self.settings.sweeps)
-            if not jobs:
-                self.show_alert("All jobs are done. No bug sweep: no added code was found")
-                return self.add_log("Bug sweep skipped: no added code was found")
-            self.sweep = sweep.SweepProject(self.eng.project, self.eng.records, jobs, lines, self.settings.sweeps, HERE / "state")
-        except Exception as e:
-            traceback.print_exc()
-            self.show_alert("All jobs are done, but the bug sweep could not start")
-            return self.add_log("Bug sweep could not start: %s" % e)
-        self.add_log("All jobs are done. Bug sweep: %d sweeps over %d files, %d agents" % (self.settings.sweeps, len(lines), len(jobs)))
-        self.eng = engine.Engine(jobs, self.sweep, self.eng.records, None, self.settings, self.server, self.eng.workspace,
-                                 self.sweep.state_file, log=self.sig.log.emit, alert=self.sig.alert.emit)
-        self.build_table()
-        self.run_worker()
-
     def show_report(self):
         try:
-            lines, _ = self.sweep.report()
+            lines, _ = self.sweeps.report()
         except Exception as e:
             traceback.print_exc()
             lines = ["The bug sweep report could not be made: %s" % e]
-        self.load_queue()
         for l in lines:
             self.add_log(l)
         self.show_alert(lines[0].capitalize())

@@ -1,4 +1,4 @@
-import subprocess, sys, tempfile, unittest
+import subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parents[1]))
 import engine as E, queue_file as qf, sweep as S
@@ -45,27 +45,81 @@ class Flow(unittest.TestCase):
         (self.d / f).write_text("x\n" * n); self.git("add", f); self.git("commit", "-qm", msg); return self.git("rev-parse", "HEAD")
     def test_only_code_added_by_the_jobs(self):
         _, lines, briefs = S.added(self.p, self.q); self.assertEqual(lines, {"one.py": 3, "two.py": 4}); self.assertEqual(briefs["two.py"], ["02-b.md"])
-        self.assertEqual(S.make_jobs(self.p, [qf.Job(9, "z", "p")], 2)[0], [])
-    def run_all(self):
-        jobs, lines = S.make_jobs(self.p, self.q, 2); w = World(); w.dir = str(self.d); w.model = "m1"; agents, says = [], {}
+        self.assertEqual(S.added(self.p, [qf.Job(9, "z", "p")]), ("", {}, {}))
+    def engine(self, limit=2, reopen=None, **kw):
+        """An engine as the app builds it; reopen: the World of an earlier one."""
+        if reopen: w = reopen
+        else:
+            w = World(); w.dir = str(self.d); w.agents, w.says, w.prompts, w.born = [], {}, {}, {}; start = w.start_job
+            w.start_job = lambda ws, c, n, agent, *a: (w.agents.append(agent), start(ws, c, n, agent, *a))
         class R:   # Kilo's records
             session = staticmethod(lambda sid: Session(sid, sid, str(self.d), "w1", "m1", "ninfer", "high"))
-            latest = staticmethod(lambda prompt: next((R.session(s[:-1]) for s, p in w.st.items() if p == prompt), None))
-            last_text = staticmethod(lambda sid: says.get(sid, "")); find_new, status, tab_titles = w.find_new, w.status, w.tab_titles
-        start = w.start_job; w.start_job = lambda ws, c, n, agent, *a: (agents.append(agent), start(ws, c, n, agent, *a))
-        p = S.SweepProject(self.p, R, jobs, lines, 2, Path(self.tmp.name) / "state")
-        e = E.Engine(jobs, p, R, w, E.Settings(), lambda: Server("m1", 2, ""), "ws", p.state_file, w.clock, lambda t: None); e.tick()
-        return e, w, p, says, agents
+            latest = staticmethod(lambda prompt: next((R.session(s) for s, p in reversed(w.prompts.items()) if p == prompt), None))
+            last_text = staticmethod(lambda sid: w.says.get(sid, "")); span = staticmethod(lambda sid: w.born[sid]); status, tab_titles = w.status, w.tab_titles
+            @staticmethod
+            def find_new(prompt, since, known):
+                s = w.find_new(prompt, since, known); w.prompts[s.id] = prompt; w.born[s.id] = (time.time() + 5, time.time() + 5); return s
+        st = E.Settings(**{"sweeps": 2, **kw}); state = Path(self.tmp.name) / "state/q.json"; self.log = []
+        p = S.Sweeps(self.p, R, self.q, st, state.with_name("q-sweeps.json"), self.log.append)
+        e = E.Engine(self.q + p.jobs, p, R, w, st, lambda: Server("m1", limit, ""), "ws", state, w.clock, self.log.append); e.more = p.more; e.mark_finished_earlier()
+        return e, w, p
+    def says(self, w, e, text, marker):
+        """The agent of that part stops with this last message."""
+        s = next(e.states[j.number] for j in reversed(e.jobs) if j.file == marker); w.says[s.session] = text; w.set(s.session, "idle", "m%d" % len(w.says)); w.t += 60
+    def parts(self, p): return [(x["marker"], sorted(x["files"])) for x in p.data["parts"]]
     def test_two_sweeps_and_the_report(self):
-        e, w, p, says, agents = self.run_all(); self.assertEqual((agents, len(e.jobs)), (["Local Debug", "Local Debug"], 2))   # same files, side by side
-        says["s1"] = "still thinking"; says["s2"] = REPORT.replace("a.py:12", "one.py:2")
-        for s in ("s1", "s2"): w.set(s, "idle", "m1")
-        w.t += 60; e.tick(); self.assertEqual((len(w.continued), e.states[2].detail), (1, "2 possible bugs")); self.assertFalse(e.finished())
-        says["s1"] = "SWEEP REPORT\nBUG | low | one.py:3 | same spot\nNOT READ | two.py\nEND OF REPORT"; w.set("s1", "idle", "m2"); w.t += 60; e.tick(); self.assertTrue(e.finished())
+        e, w, p = self.engine(); e.tick(); self.assertEqual((w.agents, len(e.jobs)), (["Local Debug"] * 2, 4)); self.assertTrue(p.complete)   # same files, side by side
+        self.says(w, e, "still thinking", "sweep-1-part-01"); self.says(w, e, REPORT.replace("a.py:12", "one.py:2"), "sweep-2-part-01"); e.tick()
+        self.assertEqual((len(w.continued), e.states[4].detail), (1, "2 possible bugs")); self.assertFalse(e.finished())
+        self.says(w, e, "SWEEP REPORT\nBUG | low | one.py:3 | same spot\nNOT READ | two.py\nEND OF REPORT", "sweep-1-part-01"); w.set("s1", "idle", "m8"); w.t += 60; e.tick(); self.assertTrue(e.finished())
         out, path = p.report(); text = "\n".join(out); self.assertIn("2 possible bugs in 2 files (7 added lines)", out[0]); self.assertIn("sweep 1 found 1, sweep 2 found 2", text)
-        self.assertIn("1 reported by more than one sweep", text); self.assertIn("NOT READ by its agent: two.py (sweep-1-part-01)", text); self.assertNotIn("WARNING", text); self.assertIn("one.py", path.read_text(encoding="utf-8")); self.assertNotIn("WARNING", "\n".join(p.report()[0]))
+        self.assertIn("1 reported by more than one sweep", text); self.assertIn("NOT READ by its agent: two.py (sweep-1-part-01)", text); self.assertNotIn("WARNING", text); self.assertNotIn("read again", text)
+        self.assertIn("one.py", path.read_text(encoding="utf-8")); self.assertNotIn("WARNING", "\n".join(p.report()[0]))
         (self.d / "one.py").write_text("changed"); self.assertIn("WARNING", "\n".join(p.report()[0]))
     def test_a_missing_report_is_said(self):
-        _, _, p, _, _ = self.run_all(); self.assertIn("NOT CHECKED: sweep-1-part-01, sweep-2-part-01", "\n".join(p.report()[0]))
+        e, _, p = self.engine(); e.tick(); self.assertIn("NOT CHECKED: sweep-1-part-01, sweep-2-part-01", "\n".join(p.report()[0]))
+
+    # ---- beside the last job
+    def last_job(self, n=3, files=("two.py",), needs=()):
+        self.q.append(qf.Job(n, "c", "p%d" % n, file="%02d-c.md" % n, files=set(files), commit_message="job %d" % n, needs=set(needs)))
+    def finish(self, w, e, n, f="two.py", lines=6):
+        h = self.commit(f, lines, "job %d" % n); d = self.d / "local-jobs/DONE.md"; d.write_text(d.read_text() + "\n## Job %02d: c\nCommit: %s\n" % (n, h)); w.set(e.states[n].session, "idle", "z"); w.t += 60
+    def test_starts_beside_the_last_job_on_settled_files_only(self):
+        self.last_job(); e, w, p = self.engine(sweeps=1); e.tick(); e.tick()
+        self.assertEqual((w.agents, self.parts(p)), (["Local", "Local Debug"], [("sweep-1-part-01", ["one.py"])])); self.assertFalse(p.complete); self.assertFalse(e.states[3].shared)
+        self.says(w, e, "SWEEP REPORT\nEND OF REPORT", "sweep-1-part-01"); e.tick(); self.assertEqual(len(w.agents), 2); self.assertFalse(e.finished())   # nothing more is settled
+        self.finish(w, e, 3); e.tick(); self.assertEqual(self.parts(p)[1:], [("sweep-1-part-02", ["two.py"])]); self.assertTrue(p.complete); self.assertFalse(e.finished())
+        self.says(w, e, "SWEEP REPORT\nEND OF REPORT", "sweep-1-part-02"); e.tick(); self.assertTrue(e.finished()); text = "\n".join(p.report()[0])
+        for bad in ("WARNING", "NOT CHECKED", "read again"): self.assertNotIn(bad, text)
+        self.assertIn("in 2 files (9 added lines)", text)
+    def test_a_job_that_still_waits_comes_first(self):
+        self.last_job(3); self.last_job(4, ["four.py"], [3]); e, w, p = self.engine(); e.tick(); e.tick(); self.assertEqual((w.agents, p.jobs), (["Local"], []))
+        self.finish(w, e, 3); e.tick(); self.assertEqual(w.agents, ["Local", "Local"]); e.tick(); self.assertEqual(w.agents, ["Local", "Local", "Local Debug"])
+    def test_no_free_agent_or_sweeps_off(self):
+        self.last_job(); e, w, p = self.engine(limit=1); e.tick(); e.tick(); self.assertEqual((w.agents, p.jobs), (["Local"], []))
+        self.finish(w, e, 3); e.tick(); self.assertEqual(w.agents, ["Local", "Local Debug"])
+        p.settings.sweeps = 1; e.tick(); self.assertEqual([e.states[j.number].selected for j in p.jobs], [True, False])
+    def test_sweeps_off(self):
+        self.last_job(); e, w, p = self.engine(sweeps=0); e.tick(); self.finish(w, e, 3); e.tick(); self.assertEqual(w.agents, ["Local"]); self.assertTrue(e.finished())
+    def test_a_file_the_last_job_changed_unexpectedly_is_read_again(self):
+        self.last_job(files=["new.py"]); e, w, p = self.engine(sweeps=1); e.tick(); e.tick(); self.assertEqual(self.parts(p), [("sweep-1-part-01", ["one.py", "two.py"])])
+        self.finish(w, e, 3); e.tick(); self.assertEqual(self.parts(p)[1:], [("sweep-1-part-02", ["two.py"])]); self.assertIn("read again (older line numbers may be off): two.py", "\n".join(p.report()[0]))
+    def test_a_part_not_started_yet_reads_the_new_version(self):
+        self.last_job(files=["new.py"]); e, w, p = self.engine(); e.tick(); e.tick(); self.finish(w, e, 3); e.tick()
+        self.assertEqual([m for m, _ in self.parts(p)], ["sweep-1-part-01", "sweep-2-part-01", "sweep-1-part-02"])
+    def test_a_strict_run_alone_job_stays_alone(self):
+        self.last_job(); self.q[2].parallel = "run alone: it changes the build"; e, w, p = self.engine(); e.tick(); e.tick(); self.assertEqual(w.agents, ["Local"])
+    def test_paused_waits_for_the_sweeps(self):
+        self.last_job(); e, w, p = self.engine(limit=1); e.tick(); self.finish(w, e, 3); e.paused = True; e.tick(); self.assertFalse(e.finished()); e.paused = False; e.tick(); self.assertEqual(len(w.agents), 2)
+    def test_reopening_keeps_the_parts(self):
+        e, w, p = self.engine(); e.tick(); self.says(w, e, "SWEEP REPORT\nEND OF REPORT", "sweep-1-part-01"); e.tick(); before = p.data["parts"]
+        e, w, p = self.engine(reopen=w); self.assertEqual([e.states[n].status for n in (3, 4)], [E.DONE, E.RUNNING]); e.tick(); self.assertEqual((p.data["parts"], len(w.agents)), (before, 2))
+    def test_chats_from_a_run_without_a_plan_are_used(self):
+        e, w, p = self.engine(); e.tick(); self.says(w, e, "SWEEP REPORT\nEND OF REPORT", "sweep-1-part-01")
+        for f in (Path(self.tmp.name) / "state").iterdir(): f.unlink()
+        e, w, p = self.engine(reopen=w); e.tick(); self.assertEqual(([e.states[n].status for n in (3, 4)], len(w.agents)), ([E.DONE, E.RUNNING], 2))
+        for f in (Path(self.tmp.name) / "state").iterdir(): f.unlink()
+        for s in w.born: w.born[s] = (1, 1)        # older than the code
+        e, w, p = self.engine(reopen=w); e.tick(); self.assertEqual(len(w.agents), 4)
 
 if __name__ == "__main__": unittest.main()

@@ -24,6 +24,7 @@ class Job:
     commit_message: str = ""
     files: set = field(default_factory=set)
     agent: str = ""           # overrides the agent mode in Settings
+    reads_only: bool = False  # a bug sweep part: never commits
 
     @property
     def alone(self):

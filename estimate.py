@@ -23,17 +23,19 @@ def pace(jobs, took):
 
 def minutes_left(eng, took, so_far):
     """Play the queue forward with the runner's own rules. took: finished job -> minutes; so_far: running job -> minutes."""
-    st, by, k = eng.states, eng.by_number, pace(eng.jobs, took)
+    st, by = eng.states, eng.by_number
+    paces = {kind: pace([j for j in eng.jobs if j.reads_only == kind], took) for kind in (False, True)}
+    need = lambda j: paces[j.reads_only] * planned(j)
     done = {n for n, s in st.items() if s.status == engine.DONE}
     # a job past its time is assumed to need a quarter of it again
-    busy = {j.number: max(k * planned(j) - so_far.get(j.number, 0), k * planned(j) / 4) for j in eng.running()}
+    busy = {j.number: max(need(j) - so_far.get(j.number, 0), need(j) / 4) for j in eng.running()}
     todo = [j for j in eng.jobs if st[j.number].status in (engine.PENDING, engine.NEEDS_YOU) and st[j.number].selected]
     now, limit = 0.0, max(1, eng.limit())
     while True:
         for j in list(todo):
             if len(busy) < limit and j.needs <= done and all(
                     queue_file.may_overlap(j, by[n], eng.settings.override_speed_alone) for n in busy):
-                busy[j.number] = now + k * planned(j) + BETWEEN
+                busy[j.number] = now + need(j) + BETWEEN
                 todo.remove(j)
         if not busy:
             return now           # what is still in todo waits for a job that is not ticked

@@ -2,7 +2,7 @@
 import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QApplication, QWidget
 
 BANNER, SYMBOL = (372, 76), (44, 44)       # sizes of the two shapes
@@ -31,8 +31,8 @@ class Notice(QWidget):
         self.last = time.monotonic()
         self.timer = QTimer(self, interval=16, timeout=self.step)
 
-    def tell(self, left):
-        """left: seconds to go; 0 = Kilo is being used now; -1 = over."""
+    def tell(self, left, area):
+        """left: seconds to go; 0 = Kilo is being used now; -1 = over. area: the screen to show it on."""
         if left < 0:
             self.closing = True
             return
@@ -40,7 +40,6 @@ class Notice(QWidget):
         if not self.isVisible() or self.closing:
             self.alpha, self.shrink = 0.0, 0.0 if left else 1.0
             self.total, self.ends, self.last = max(left, 1), now + left, now
-            area = (QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()).availableGeometry()
             self.move(area.center().x() - self.width() // 2, area.top() + 10 - PAD)
         self.left, self.closing = left, False
         self.show()
@@ -124,3 +123,23 @@ class Notice(QWidget):
         f.setPixelSize(px)
         f.setWeight(weight)
         return f
+
+
+class Notices:
+    """The same notice on every screen."""
+
+    def __init__(self):
+        self.shown = []
+
+    def tell(self, left):
+        screens = QApplication.screens()   # asked each time: one may be plugged in or out during a run
+        while len(self.shown) < len(screens):
+            self.shown.append(Notice())
+        for n, s in zip(self.shown, screens):
+            n.tell(left, s.availableGeometry())
+        for n in self.shown[len(screens):]:
+            n.hide()
+
+    def hide(self):
+        for n in self.shown:
+            n.hide()

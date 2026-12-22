@@ -20,7 +20,7 @@
 - Never approves anything. Never sends twice when unsure whether the first send arrived.
 - Before typing into a chat, the page must show that job's file name.
 - Every use of the window starts in `_ready` (pause, countdown, remember the user's window) and ends in `_give_back`, which switches back only if Kilo is still in front.
-- Bug sweeps run as a second queue in the same engine: one part (about 450 added lines, a file with its test) per agent, done when the agent's last message is a finished report. They use the lean Local Debug agent (`kilo-agents/local-debug.md`). Agents must not edit; the report warns if project files changed and names files an agent did not get to. Progress is per commit, so a restart resumes and the same commit is not swept twice.
+- Bug sweep parts are added to the queue's own engine (`Sweeps.more`): once every remaining job is running and an agent is free, for files the running jobs' briefs do not name; after the last job, for everything not read yet in its present version. One part is about 450 added lines, a file with its test, for one agent, done when the agent's last message is a finished report. They use the lean Local Debug agent (`kilo-agents/local-debug.md`). Agents must not edit; the report warns if project files changed and names files an agent did not get to. The plan and the file versions each part read are in `state/*-sweeps.json`, so a restart resumes and a new commit only adds parts for the files it changed.
 - Kilo's session database is opened read-only (tables session, message, part), for status only.
 
 ## Files
