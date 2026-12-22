@@ -1,0 +1,7 @@
+__pycache__/
+# this PC only: folder paths, job lists and progress
+settings.json
+state/
+last-error.txt
+# shows the job list of a private project
+docs/gui.png

@@ -1,0 +1,36 @@
+# Kilo runner: design and plan (2026-12-21)
+
+**Purpose.** Run a `/local-handoff` queue (`local-jobs/PROMPTS.md`) unattended inside the visible Kilo desktop app: one new Agent page per job, thinking level set, prompt sent, "continue" when it stops early, next job when it is done.
+
+## Approaches
+1. **Windows accessibility (chosen).** Presses Kilo's real buttons. Tested on Kilo 1.0.3: new agent, model, effort, paste and tabs all work. Needs the window un-minimized and the PC unlocked; takes focus briefly to paste.
+2. Chromium debugging port. Kilo refuses to start with it on purpose. Not bypassed.
+3. Kilo's local server or a plugin. Works behind the window; the user ruled it out.
+
+## Rules
+- Concurrency = `max-concurrency` of the running ninfer config, or a manual number.
+- It overrides "run alone" only when the reason is session speed. Other reasons (times the model, describes all jobs) are kept. Explicit "may run with" lists are kept.
+- "Needs" always holds. Jobs whose briefs name the same file, or name none, never overlap.
+- "Suggested model" is ignored. The model is the one ninfer is running, or whatever Kilo has selected.
+- Done = the agent is idle AND `DONE.md` has a new note for the job AND a matching new commit exists.
+- Idle but not done: send "continue", up to the limit (10). A note without a commit gets one "continue", then needs you.
+- Out of context: Kilo stops for good after 3 summaries, however well they went. Send "continue" in the same chat, which allows 3 more; it counts toward the same limit. A new agent would throw the summary away.
+- "Keep going in the same chat" follows the job's most recently active chat, including one the user continued by hand.
+- You pressed stop, server error, a question from the agent, or no activity for a long time: needs you.
+- Never approves anything. Never sends twice when unsure whether the first send arrived.
+- Before typing into a chat, the page must show that job's file name.
+- Every use of the window starts in `_ready` (pause, countdown, remember the user's window) and ends in `_give_back`, which switches back only if Kilo is still in front.
+- Bug sweeps run as a second queue in the same engine: one part (about 900 added lines, a file with its test) per agent, done when the agent's last message is a finished report. Agents must not edit; the report warns if project files changed. Progress is per commit, so a restart resumes and the same commit is not swept twice.
+- Kilo's session database is opened read-only (tables session, message, part), for status only.
+
+## Files
+- `queue_file.py` parse PROMPTS.md and briefs; which jobs may run together
+- `evidence.py` DONE.md and git checks
+- `records.py` session status from Kilo's database, read-only
+- `ninfer.py` running model and concurrency
+- `engine.py` decides what to do each tick; takes fakes in tests
+- `sweep.py` what to sweep, the prompts, and the report
+- `notice.py` the on-screen countdown and symbol
+- `kilo_ui.py` the only file that touches the window
+- `app.py` GUI and settings
+- `tests/` run with `python -m unittest discover -s tests`
