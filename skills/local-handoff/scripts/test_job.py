@@ -1,0 +1,53 @@
+"""python test_job.py : checks job.py in a throwaway repository."""
+import json, shutil, subprocess, sys, tempfile, unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CHECK = '"%s" -c "import pathlib,sys;b=[str(p) for p in pathlib.Path(\'src\').glob(\'*.txt\') if \'BAD\' in p.read_text()];print(\'e: \'+str(b)) if b else 0;sys.exit(bool(b))"' % sys.executable
+
+class Jobs(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory(ignore_cleanup_errors=True); self.addCleanup(t.cleanup)
+        self.p = Path(t.name) / "my project"; self.lj = self.p / "local-jobs"; self.lj.mkdir(parents=True)
+        self.git("init", "-q", "-b", "work"); self.git("config", "user.email", "t@example.com"); self.git("config", "user.name", "t")
+        (self.p / "src").mkdir(); (self.p / "src" / "a.txt").write_text("one\n"); (self.p / ".gitignore").write_text("local-jobs/\nkey.txt\nNOTE.md\n")
+        (self.p / "key.txt").write_text("k"); self.git("add", "."); self.git("commit", "-qm", "base")
+        shutil.copy2(HERE / "job.py", self.lj); (self.lj / "DONE.md").write_text("# Notes\n")
+        (self.lj / "job.json").write_text(json.dumps({"branch": "work", "copies": "../copies", "bring": ["key.txt"], "allowed": ["src/"], "test": CHECK, "all": CHECK, "show": "^e: "}))
+        for n in range(1, 5): (self.lj / ("%02d-x.md" % n)).write_text("# Job %02d: title %d\n**Commit message:** `do %d`\n" % (n, n, n))
+    def git(self, *a): return subprocess.run(["git", "-C", str(self.p), *a], check=True, capture_output=True, text=True).stdout.strip()
+    def cmd(self, *a): return [sys.executable, str(self.lj / "job.py"), *a]
+    def job(self, *a, ok=True):
+        r = subprocess.run(self.cmd(*a), capture_output=True, text=True); self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr); return r.stdout
+    def copy(self, n): return self.p.parent / "copies" / ("%02d" % n)
+    def work(self, n, name, text, note="Did: it\n"):
+        self.job("start", str(n)); (self.copy(n) / "src" / name).write_text(text); (self.copy(n) / "NOTE.md").write_text(note)
+    def log(self): return self.git("log", "--format=%s").splitlines()
+
+    def test_three_at_once_all_land_with_notes(self):
+        for n in (1, 2, 3): self.work(n, "f%d.txt" % n, "x", "## Job 99: wrong\nDid: %d\n# more\n" % n)
+        self.assertTrue((self.copy(1) / "key.txt").is_file())
+        ps = [subprocess.Popen(self.cmd("finish", str(n)), stdout=subprocess.PIPE, text=True) for n in (1, 2, 3)]
+        for p in ps: out = p.communicate()[0]; self.assertEqual(p.returncode, 0, out)
+        self.assertEqual(sorted(self.log()), ["base", "do 1", "do 2", "do 3"]); self.assertEqual(self.git("status", "--porcelain"), "")
+        d = (self.lj / "DONE.md").read_text(); self.assertEqual(d.count("\n## Job 0"), 3); self.assertNotIn("Job 99", d); self.assertNotIn("\n# more", d)
+        self.assertFalse(self.copy(1).exists()); self.assertEqual(self.git("branch", "--list", "job-*"), "")
+    def test_failing_check_merges_nothing_then_fix_is_one_commit(self):
+        self.work(1, "new.txt", "BAD"); self.assertIn("e: ", self.job("finish", "1", ok=False)); self.assertEqual(self.log(), ["base"])
+        self.job("test", "1", "Any", ok=False); (self.copy(1) / "src" / "new.txt").write_text("fine"); self.job("test", "1", "Any"); self.job("finish", "1"); self.assertEqual(self.log(), ["do 1", "base"])
+    def test_conflict_is_reported_and_stop_writes_a_note(self):
+        self.work(1, "a.txt", "mine\n"); self.work(2, "a.txt", "theirs\n"); self.job("finish", "2")
+        self.assertIn("src/a.txt", self.job("finish", "1", ok=False)); self.assertEqual(self.log(), ["do 2", "base"])
+        self.job("stop", "1"); self.assertIn("## Job 01: title 1\nCommit: none", (self.lj / "DONE.md").read_text()); self.assertTrue(self.copy(1).exists())
+    def test_copy_with_very_long_paths_is_deleted(self):
+        self.work(1, "b.txt", "x"); deep = "\\\\?\\" + str(self.copy(1) / "src") if sys.platform == "win32" else str(self.copy(1) / "src")
+        import os; (self.copy(1) / ".gitignore").write_text("local-jobs/\nkey.txt\nNOTE.md\n")
+        d = os.path.join(deep, *["b" * 60] * 5); os.makedirs(d)
+        self.assertNotIn("could not", self.job("finish", "1")); self.assertFalse(self.copy(1).exists())
+    def test_refusals(self):
+        self.work(1, "b.txt", "x"); (self.copy(1) / "other.txt").write_text("x"); self.assertIn("other.txt", self.job("finish", "1", ok=False)); (self.copy(1) / "other.txt").unlink()
+        (self.copy(1) / "NOTE.md").unlink(); self.assertIn("write your note", self.job("finish", "1", ok=False))
+        self.job("start", "3"); (self.copy(3) / "NOTE.md").write_text("x"); self.assertIn("nothing was changed", self.job("finish", "3", ok=False))
+        self.assertIn("started before", self.job("start", "1")); self.job("start", "9", ok=False); self.job("test", "1", 'x" & del y', ok=False)
+
+if __name__ == "__main__": unittest.main()

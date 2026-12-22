@@ -13,4 +13,12 @@ Needs Windows, Python and `pip install PySide6 comtypes pywin32 psutil`.
 - A job is done when its agent has stopped, `DONE.md` has its note and git has its commit.
 - Progress is in `state/`, settings in `settings.json`. Rules and design: `docs/DESIGN.md`.
 
-Tests: `python -m unittest discover -s tests`. With Kilo open: `tests/live_ui_check.py` (sends nothing) and `tests/live_end_to_end.py` (stand-in model, ninfer off). A Kilo update that renames its buttons will break `kilo_ui.py`; run the live check first.
+## The `/local-handoff` skill
+
+The queues come from `/local-handoff`, a Claude Code skill. A copy is in `skills/local-handoff/`. It asks which model setup you will run (such as "3x bonsai 75k"), then splits the rest of a project into small jobs sized for it: `local-jobs/PROMPTS.md`, one brief per job, and `job.py`, which gives each job its own git worktree and merges it only after the checks pass. `/local-handoff check` has Claude review the finished work.
+
+To install it, copy that folder to `~/.claude/skills/local-handoff`, then type `/local-handoff` in Claude Code inside your project. The model notes and `setups.json` hold measurements from one PC, so replace them with your own. `plan_setup.py` looks for ninfer's server files in `F:/AI/ninfer`; pass `--servers` or change that default.
+
+## Tests
+
+`python -m unittest discover -s tests`. With Kilo open: `tests/live_ui_check.py` (sends nothing) and `tests/live_end_to_end.py` (stand-in model, ninfer off). The skill's own tests: `test_job.py` and `test_plan_setup.py` in `skills/local-handoff/scripts`. A Kilo update that renames its buttons will break `kilo_ui.py`; run the live check first.
