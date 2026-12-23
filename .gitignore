@@ -5,3 +5,5 @@ state/
 last-error.txt
 # shows the job list of a private project
 docs/gui.png
+# the key your phone uses
+bridge.json

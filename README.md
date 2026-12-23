@@ -28,6 +28,14 @@ To install it, copy that folder to `~/.claude/skills/local-handoff`, then type `
 
 `/local-handoff-long-range` (in `skills/local-handoff-long-range/`, install it beside the first) makes queues that run for days with nobody there: shared interfaces and acceptance tests are written and locked first, every job has a fallback, and `check_long.py` finds what would stall the queue and says how long it really lasts.
 
+## See it on your phone
+
+`python bridge.py` tells the Exec Assistant phone app what is being built: Kilo's chats, the queue and its progress, the plan (`PATHWAY.md`, a step table in a `*PLAN*.md`, or the tick boxes in `PROJECT.md`) and the last commits. It prints an address and a key to type into the app under Builds, and runs until you close it. It only reads, answers only to that key, and only to your own network and Tailscale. It doesn't need Kilo Runner to be open.
+
+- `python bridge.py --show` prints everything the phone would get, and stops.
+- `python bridge.py --skip NAME` leaves a project out, from then on.
+- Keys that look like keys are hidden, but the last words of a chat can hold anything you talked about there. The connection isn't encrypted on your own network; Tailscale encrypts it.
+
 ## Tests
 
 `python -m unittest discover -s tests`. With Kilo open: `tests/live_ui_check.py` (sends nothing) and `tests/live_end_to_end.py` (stand-in model, ninfer off). The skill's own tests: `test_job.py` and `test_plan_setup.py` in `skills/local-handoff/scripts`. A Kilo update that renames its buttons will break `kilo_ui.py`; run the live check first.
