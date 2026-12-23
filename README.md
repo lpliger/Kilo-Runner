@@ -30,7 +30,7 @@ To install it, copy that folder to `~/.claude/skills/local-handoff`, then type `
 
 ## See it on your phone
 
-`python bridge.py` tells the Exec Assistant phone app what is being built: Kilo's chats, the queue and its progress, the plan (`PATHWAY.md`, a step table in a `*PLAN*.md`, or the tick boxes in `PROJECT.md`) and the last commits. It prints an address and a key to type into the app (Settings > Dev tools > Builds), and runs until you close it. It only reads, answers only to that key, and only to your own network and Tailscale. It doesn't need Kilo Runner to be open.
+`python bridge.py` tells the Exec Assistant phone app what is being built: Kilo's chats, the queue and its progress, the plan (`PATHWAY.md`, a step table in a `*PLAN*.md`, or the tick boxes in `PROJECT.md`) and the last commits. It prints an address and a key to type into the app (Settings > Dev tools > Kilo), and runs until you close it. It only reads, answers only to that key, and only to your own network and Tailscale. It doesn't need Kilo Runner to be open.
 
 - `python bridge.py --show` prints everything the phone would get, and stops.
 - `python bridge.py --skip NAME` leaves a project out, from then on.
