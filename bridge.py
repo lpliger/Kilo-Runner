@@ -272,7 +272,7 @@ def main():
         c = {"key": c.get("key") or secrets.token_urlsafe(18), "skip": skip}
         CONFIG.write_text(json.dumps(c, indent=1), encoding="utf-8")
     s = server(a.host, a.port, c["key"], lambda: digest(skip=skip))
-    print("Telling your phone what is being built. In the app: Builds, then Connect.")
+    print("Telling your phone what is being built. In the app: Settings > Dev tools > Builds, then Connect.")
     for ip in addresses():
         print("  Address  %s:%d%s" % (ip, a.port, "   (Tailscale: works away from home too)" if ipaddress.ip_address(ip) in ipaddress.ip_network("100.64.0.0/10") else ""))
     print("  Key      %s\nCtrl+C stops it." % c["key"])
