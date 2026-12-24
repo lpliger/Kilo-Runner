@@ -309,24 +309,31 @@ class Main(QMainWindow):
         set_b.clicked.connect(self.edit_settings)
         self.pause_b.setToolTip('Start no new agents and send no "continue". Agents already working carry on.')
         self.stop_b.setToolTip("Stop the runner. Agents already working in Kilo carry on; Start picks them up again.")
-        self.info = QLabel()
+        self.info, self.speed_l = QLabel(), QLabel()
+        self.speed_l.setStyleSheet("color: #5cb3ff; font-weight: bold")
+        self.speed_l.setToolTip("Tokens a second ninfer writes for all agents together, averaged over the last 10 seconds.\n"
+                                "0 while the agents only read or run tools. The Tok/s column shows each agent's newest finished\n"
+                                "replies instead, so the column does not always add up to this number.")
         buttons = QHBoxLayout()
         for w in (self.start_b, self.pause_b, self.stop_b, set_b, self.long_b, self.next_b):
             buttons.addWidget(w)
         buttons.addSpacing(16)
+        buttons.addWidget(self.speed_l)
+        buttons.addSpacing(12)
         buttons.addWidget(self.info, 1)
 
-        self.table = QTableWidget(0, 7)
-        self.table.setHorizontalHeaderLabels(["Run", "Job", "Thinking", "Needs", "Status", "Continues", "Detail"])
+        self.table = QTableWidget(0, 8)
+        self.table.setHorizontalHeaderLabels(["Run", "Job", "Thinking", "Needs", "Status", "Continues", "Tok/s", "Detail"])
         self.table.verticalHeader().hide()
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
         h = self.table.horizontalHeader()
-        for i in range(6):
+        for i in range(7):
             h.setSectionResizeMode(i, QHeaderView.Interactive)
         h.setStretchLastSection(True)
-        for i, w in enumerate((44, 370, 74, 74, 90, 74)):
+        self.table.horizontalHeaderItem(6).setToolTip("Tokens a second this agent wrote in its newest finished replies, thinking included")
+        for i, w in enumerate((44, 370, 74, 74, 90, 74, 60)):
             self.table.setColumnWidth(i, w)
         self.table.itemChanged.connect(self.toggled)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -359,6 +366,10 @@ class Main(QMainWindow):
         self.load_queue()
         self.timer = QTimer(self, interval=5000, timeout=self.refresh)
         self.timer.start()
+        self.speed = ninfer.Speed(lambda: self.server_cache[1])        # refresh keeps the cache current
+        self.speed.start()
+        self.speed_timer = QTimer(self, interval=1000, timeout=self.show_speed)
+        self.speed_timer.start()
 
     # ---- queue
     def browse(self):
@@ -419,7 +430,7 @@ class Main(QMainWindow):
             box = QTableWidgetItem()
             box.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
             self.table.setItem(r, 0, box)
-            for c, t in enumerate(("%02d  %s" % (j.number, j.title), j.level or "as is", " ".join("%02d" % n for n in sorted(j.needs)), "", "", ""), 1):
+            for c, t in enumerate(("%02d  %s" % (j.number, j.title), j.level or "as is", " ".join("%02d" % n for n in sorted(j.needs)), "", "", "", ""), 1):
                 it = QTableWidgetItem(t)
                 it.setToolTip(t)
                 self.table.setItem(r, c, it)
@@ -447,8 +458,9 @@ class Main(QMainWindow):
             self.table.item(r, 4).setForeground(QColor(COLORS[s.status]))
             self.table.item(r, 5).setText(str(s.continues or ""))
             d = s.detail or (self.eng.why_waiting(j) if s.status == engine.PENDING else "")
-            self.table.item(r, 6).setText(d)
-            self.table.item(r, 6).setToolTip(d)
+            self.table.item(r, 6).setText(self.agent_speed(s))
+            self.table.item(r, 7).setText(d)
+            self.table.item(r, 7).setToolTip(d)
         self.filling = False
         srv, st = self.server(), {n: s.status for n, s in self.eng.states.items()}
         done = lambda js: (sum(st[j.number] == engine.DONE for j in js), len(js))
@@ -467,6 +479,19 @@ class Main(QMainWindow):
         self.stop_b.setEnabled(on)
         self.queue_box.setEnabled(not on)
         self.workspace.setEnabled(not on)
+
+    def show_speed(self):
+        now = self.speed.now
+        self.speed_l.setText("" if now is None else "%.0f tok/s combined" % now)
+
+    def agent_speed(self, s):
+        if s.status != engine.RUNNING or not s.session:
+            return ""
+        try:
+            v = self.eng.records.speed(s.session)
+        except sqlite3.Error:              # Kilo's database is busy for a moment
+            return ""
+        return "%.0f" % v if v else ""
 
     def time_left(self):
         """(text for the top line, how it was worked out)."""

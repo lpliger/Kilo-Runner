@@ -72,6 +72,24 @@ class Records:
         a, b = self._all("select min(time_created),max(time_updated) from message where session_id=?", (sid,))[0]
         return (a / 1000, b / 1000) if a else None
 
+    def speed(self, sid, enough=1000):
+        """Tokens a second (thinking included) while writing its newest finished replies, or None. Reading the prompt
+        and running tools do not count. Goes back until it has enough tokens, because short replies measure badly."""
+        tokens = ms = 0
+        for mid, n in self._all(
+                "select id, coalesce(json_extract(data,'$.tokens.output'),0)+coalesce(json_extract(data,'$.tokens.reasoning'),0) "
+                "from message where session_id=? and json_extract(data,'$.role')='assistant' "
+                "and json_extract(data,'$.time.completed') is not null order by time_created desc, id desc limit 10", (sid,)):
+            a, b = self._all(
+                "select min(time_created), max(case json_extract(data,'$.type') when 'tool' then json_extract(data,'$.state.time.start') "
+                "else json_extract(data,'$.time.end') end) from part where message_id=? "
+                "and json_extract(data,'$.type') in ('reasoning','text','tool')", (mid,))[0]
+            if n and a and b and b > a:
+                tokens, ms = tokens + n, ms + b - a
+            if tokens >= enough:
+                break
+        return 1000 * tokens / ms if ms else None
+
     def tool_running(self, sid):
         """True while a tool of the newest message has not finished, e.g. a build."""
         m = self._all("select id from message where session_id=? order by time_created desc, id desc limit 1", (sid,))

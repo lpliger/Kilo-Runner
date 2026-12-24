@@ -1,6 +1,7 @@
 """Which model ninfer is serving, and how many tasks it takes at once."""
 import re
 import subprocess
+import threading
 import time
 import urllib.request
 from dataclasses import dataclass
@@ -38,6 +39,41 @@ def running():
         except (ValueError, IndexError, OSError, psutil.Error):
             continue
     return None
+
+
+class Speed(threading.Thread):
+    """Tokens a second the server writes right now, all its tasks together. Its own thread, because a hung server answers late."""
+    WINDOW = 10                            # seconds the number is averaged over
+
+    def __init__(self, server, read=None, clock=time.monotonic):
+        super().__init__(daemon=True)
+        self.server, self.read, self.clock = server, read or self.count, clock
+        self.samples, self.now = [], None  # now: None while it is not known
+
+    @staticmethod
+    def count(srv):
+        """Every token written since the server started, or None when it does not answer."""
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:%d/metrics" % srv.port, timeout=3) as r:
+                m = re.search(rb"(?m)^llamacpp:tokens_predicted_total (\S+)", r.read())
+            return float(m[1]) if m else None
+        except (OSError, ValueError):
+            return None
+
+    def sample(self):
+        srv = self.server()
+        n, t = self.read(srv) if srv else None, self.clock()
+        if n is None or self.samples and n < self.samples[-1][1]:      # off, or restarted and counting from 0
+            self.samples = []
+        if n is not None:
+            self.samples = [x for x in self.samples if t - x[0] <= self.WINDOW] + [(t, n)]
+        (t0, n0), (t1, n1) = (self.samples[0], self.samples[-1]) if self.samples else ((0, 0), (0, 0))
+        self.now = (n1 - n0) / (t1 - t0) if t1 > t0 else None
+
+    def run(self):
+        while True:
+            self.sample()
+            time.sleep(2)
 
 
 class Control:
