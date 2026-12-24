@@ -17,6 +17,10 @@ Settings are in job.json beside this file:
   failures   optional: JUnit XML files (glob) used to print what failed
 
 A brief may name tests that must also pass before its job is merged: **Accept:** `TestOne`, `TestTwo`
+
+A job that writes locked tests for later jobs names both of these:
+  **Writes tests:** `tests/accept/test_one.py`    the only fixed files this job may change (exact paths)
+  **Must fail:** `TestOne`                        must run, fail and print "not implemented" before the merge
 """
 import json
 import os
@@ -92,9 +96,17 @@ def failures(copy, since):
                                                    " ".join(lines[:1])[:400], where))
 
 
-def run(copy, command):
+def named(text, label):
+    """The backticked names on a brief's **label:** line."""
+    line = re.search(r"^\*\*%s:\*\*(.*)$" % label, text, re.M)
+    return re.findall(r"`([\w.:/\\-]+)`", line.group(1)) if line else []
+
+
+def run(copy, command, seen=None):
     began = time.time()
     r = subprocess.run(command, cwd=copy, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if seen is not None:
+        seen.append(r.stdout + "\n" + r.stderr)
     lines = [l for l in (r.stdout + "\n" + r.stderr).splitlines() if re.search(CONF["show"], l)]
     for l in lines[:30]:
         print(l[:400].replace(str(copy) + os.sep, ""))
@@ -192,11 +204,15 @@ def fresh(job, copy):
 def finish(job, copy, branch):
     need_note(copy)
     files = changed(copy)
+    text = brief(job).read_text(encoding="utf-8-sig")
+    writes = named(text, "Writes tests")
     wrong = [f for f in files if not any(f.startswith(a) for a in CONF["allowed"])
-             or any(f.startswith(a) for a in CONF.get("fixed", []))]
+             or (f not in writes and any(f.startswith(a) for a in CONF.get("fixed", [])))]
     if wrong:
         fail("these files are outside what jobs may change; undo them: " + ", ".join(wrong[:10]))
-    m = re.search(r"^\*\*Commit message:\*\*\s*`?(.+?)`?\s*$", brief(job).read_text(encoding="utf-8-sig"), re.M)
+    if writes and not named(text, "Must fail"):
+        fail("the brief writes tests but has no Must fail line")
+    m = re.search(r"^\*\*Commit message:\*\*\s*`?(.+?)`?\s*$", text, re.M)
     if not m:
         fail("the brief has no commit message")
     with Lock():
@@ -214,11 +230,17 @@ def finish(job, copy, branch):
             fail("another job changed the same lines in: %s. Run the stop command and say so in your note" % names)
         if run(copy, CONF["all"]):
             fail("not merged. Fix what is listed above in your copy, then run finish again")
-        accept = re.search(r"^\*\*Accept:\*\*(.*)$", brief(job).read_text(encoding="utf-8-sig"), re.M)
-        for name in re.findall(r"`([\w.:/\\-]+)`", accept.group(1)) if accept else []:
+        for name in named(text, "Accept"):
             print("Acceptance test " + name)
             if run(copy, CONF["test"].replace("{name}", name)):
                 fail("not merged. The acceptance test %s must pass, and it may not be changed. Fix your code, then run finish again" % name)
+        for name in named(text, "Must fail"):
+            print("Test that must fail for now: " + name)
+            out = []
+            if not run(copy, CONF["test"].replace("{name}", name), out):
+                fail("not merged. %s passed, but the feature is not written yet, so it tests nothing. Make it check the brief's examples" % name)
+            if not re.search(r"not[ _]?implemented", out[0], re.I):
+                fail('not merged. %s failed without reaching a stub ("not implemented"): it probably does not build or has a mistake. Fix it' % name)
         left = changed(copy)
         if left:
             fail("the build changed files that are not committed: " + ", ".join(left[:10]))

@@ -58,6 +58,25 @@ class Jobs(unittest.TestCase):
         self.work(1, "one.txt", "x"); self.assertIn("two.txt must pass", self.job("finish", "1", ok=False)); self.assertEqual(self.log(), ["base"])
         (self.copy(1) / "src" / "two.txt").write_text("x"); (self.copy(1) / "src" / "a.txt").write_text("changed"); self.assertIn("src/a.txt", self.job("finish", "1", ok=False))
         (self.copy(1) / "src" / "a.txt").write_text("one\n"); self.job("finish", "1"); self.assertEqual(self.log(), ["do 1", "base"])
+    def test_a_test_writing_job_may_write_only_the_fixed_files_it_names_and_they_must_fail(self):
+        c = json.loads((self.lj / "job.json").read_text()); c["allowed"] = ["src/", "accept/"]; c["fixed"] = ["accept/"]
+        # the stand-in test run: says what the test file says, and fails unless that is "pass"
+        c["test"] = '"%s" -c "import pathlib,sys;t=pathlib.Path(\'accept/{name}\').read_text();print(t);sys.exit(t!=\'pass\')"' % sys.executable
+        (self.lj / "job.json").write_text(json.dumps(c))
+        (self.lj / "01-x.md").write_text("# Job 01: t\n**Commit message:** `do 1`\n**Writes tests:** `accept/t1`\n**Must fail:** `t1`\n")
+        self.job("start", "1"); (self.copy(1) / "accept").mkdir(); (self.copy(1) / "NOTE.md").write_text("Did: it\n")
+        t = self.copy(1) / "accept" / "t1"
+        (self.copy(1) / "accept" / "other").write_text("x"); t.write_text("NotImplementedError")
+        self.assertIn("accept/other", self.job("finish", "1", ok=False)); (self.copy(1) / "accept" / "other").unlink()
+        t.write_text("pass"); self.assertIn("t1 passed", self.job("finish", "1", ok=False))
+        t.write_text("SyntaxError"); self.assertIn("not implemented", self.job("finish", "1", ok=False))
+        self.assertEqual(self.log(), ["base"])
+        t.write_text("NotImplementedError"); self.job("finish", "1"); self.assertEqual(self.log(), ["do 1", "base"])
+        self.work(2, "b.txt", "x"); (self.copy(2) / "accept" / "t1").write_text("pass")
+        self.assertIn("accept/t1", self.job("finish", "2", ok=False))
+    def test_a_test_writing_job_must_name_a_test_that_fails(self):
+        (self.lj / "01-x.md").write_text("# Job 01: t\n**Commit message:** `do 1`\n**Writes tests:** `src/t1`\n")
+        self.work(1, "t1", "x"); self.assertIn("Must fail", self.job("finish", "1", ok=False)); self.assertEqual(self.log(), ["base"])
     def test_refusals(self):
         self.work(1, "b.txt", "x"); (self.copy(1) / "other.txt").write_text("x"); self.assertIn("other.txt", self.job("finish", "1", ok=False)); (self.copy(1) / "other.txt").unlink()
         (self.copy(1) / "NOTE.md").unlink(); self.assertIn("write your note", self.job("finish", "1", ok=False))
