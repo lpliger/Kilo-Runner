@@ -27,7 +27,7 @@ The queues come from `/local-handoff`, a Claude Code skill. A copy is in `skills
 
 To install it, copy that folder to `~/.claude/skills/local-handoff`, then type `/local-handoff` in Claude Code inside your project. The model notes and `setups.json` hold measurements from one PC, so replace them with your own. `plan_setup.py` looks for ninfer's server files in `F:/AI/ninfer`; pass `--servers` or change that default.
 
-`/local-handoff-long-range` (in `skills/local-handoff-long-range/`, install it beside the first) makes queues that run for days with nobody there: shared interfaces are written and locked first, local jobs turn Claude's examples into locked acceptance tests and review the code (the usage this saves is not measured yet; `full` has Claude write the tests), every job has a fallback, and `check_long.py` finds what would stall the queue and says how long it really lasts.
+`/local-handoff-long-range` (in `skills/local-handoff-long-range/`, install it beside the first) makes queues that run for days with nobody there: shared interfaces are written and locked first, local jobs turn Claude's examples into locked acceptance tests, the bug sweeps below look for bugs and Claude checks only what they find (the usage this saves is not measured yet; `full` has Claude write the tests), every job has a fallback, and `check_long.py` finds what would stall the queue and says how long it really lasts.
 
 ## See it on your phone
 

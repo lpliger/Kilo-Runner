@@ -9,7 +9,7 @@ A `/local-handoff` queue that runs for days with nobody there. **Read `../local-
 
 **Core principle:** nobody can answer, correct or notice. In a normal queue a wrong turn costs one job until the next Check. Here it costs every job after it. So all decisions are made before the start, the code's joints are fixed before the start, and one failed job must cost as few others as possible.
 
-**Second principle:** spend as little cloud usage as that allows. You decide and give examples; the local models write the tests and look for bugs first. In a 44-job queue measured on 2026-12-23, where Claude wrote the tests and a wide contract, it used 299,000 output tokens: tests and contract were about 80% of the text, briefs about 8%. **The saving from this leaner way is not measured yet** (guess: half or more), and weaker tests may cost it back at Check.
+**Second principle:** spend as little cloud usage as that allows. You decide and give examples; the local models write the tests, the runner's bug sweeps look for bugs, and you check only what was found. In a 44-job queue measured on 2026-12-23, where Claude wrote the tests and a wide contract, it used 299,000 output tokens: tests and contract were about 80% of the text, briefs about 8%. **The saving from this leaner way is not measured yet** (guess: half or more), and weaker tests may cost it back at Check.
 
 Modes: **Make** (default) and **Check** (`/local-handoff-long-range check`, after the rehearsal or on the user's return).
 **Full** (`/local-handoff-long-range full`) is the costlier, safer way, only when the user asks: see "Full mode" below.
@@ -67,7 +67,6 @@ Acceptance tests live in their own folder or tag, outside the `all` command, bec
   - A test job others need gets an **If stuck** line: fewer examples, never weaker values, and the missing ones named in the note.
   - `RULES.md`: "If an acceptance test contradicts its brief's examples, say which and how under Unsure, and run `stop`."
   - The same weak model writes the test and the code, so your examples are the only guard. Choose them where a mistake is likely: limits, empty input, the second time, time and date edges.
-- **A review job ends each track.** End each track with a job that needs all its others: read the track's diff and `docs/decisions.md`, try inputs the examples leave out, fix nothing, and write `docs/review/<track>.md` (put `docs/review/` in `allowed`): file, line, input, expected, actual, or "nothing found" with what was tried. Its commit message is its own.
 - **Repetitive work: one brief, many jobs.** Where many jobs differ only in data (items, species, screens, checks), write one complete brief and one data-driven test, then generate the other briefs and prompts in the source file with a short script. Put such work first when the user asks what to queue: this is where cloud usage per job falls furthest.
 - **Order by risk and value:** the jobs most others need come first, so that the rehearsal covers them; then what matters most to the user; optional work last.
 - **At most 45 planned minutes per job.** With `all` over about 5 minutes, make that command faster first: it runs at least once per job, one job at a time.
@@ -106,24 +105,23 @@ As in 5b of the base skill, in a throwaway clone, and also: `finish` refuses a j
 
 ### 8. Rehearse, check, then leave
 1. The user runs the queue in long-range mode for a full day while they are around. The first jobs are the ones most others need, so this tests the foundation.
-2. Then do a **Check** of what was merged, with a real review of the contract as built. Correct the briefs, the times and the rules from what you saw; every `Decided:` note may touch later briefs. Run `check_long.py` again.
+2. Then do a **Check** of what was merged. Correct the briefs, the times and the rules from what it turned up; every `Decided:` note may touch later briefs. Run `check_long.py` again.
 3. Do not change the queue's files while it runs. Stop the runner first; it finds the finished jobs again.
 
 ### 9. Report: also say
 - How many days the queue really fills, and what happens after.
-- That the local models write the tests, so your examples are the only guard, and that the saving is not measured yet. For the first queue done this way, suggest about 20 jobs.
+- That the local models write the tests and Check looks only at what was found, so a bug that no test and no sweep catches goes unnoticed; and that the saving is not measured yet. For the first queue done this way, suggest about 20 jobs.
 - The decisions you took for the user, so that they can object before it starts.
 - Which jobs hold up the most others, and what stays out of the queue and why.
-- **Before leaving:** Kilo and the model server open, LM Studio closed, PC unlocked, sleep off; **Windows Update paused** for the whole time (a restart ends the run); room on the disk for the copies of jobs set aside; in the runner Long-range jobs on, backup folder set, test message arrived on the phone, Next queues in order; the project on `local-development` with nothing uncommitted.
+- **Before leaving:** Kilo and the model server open, LM Studio closed, PC unlocked, sleep off; **Windows Update paused** for the whole time (a restart ends the run); room on the disk for the copies of jobs set aside; in the runner Long-range jobs on, bug sweeps at 2 or more (0 is off, and then Check has nothing to go on), backup folder set, test message arrived on the phone, Next queues in order; the project on `local-development` with nothing uncommitted.
 
 ## Check: what changes
-There may be a hundred commits, so do not read them in number order.
-1. **What happened:** the runner's `state/long-range.log`, the jobs set aside (their notes, copies and `local-jobs/old/` patches), the review files, and every `Decided:` and `Unsure` line in `DONE.md`. Verify each finding before fixing it.
-2. **The whole:** build it, run `all`, run ALL acceptance tests, and use the product the way the user would. Confirm that the fixed files changed only in test-job commits: `git log <start>..local-development -- <fixed paths>`.
-3. **The tests:** read them against the examples. A missing or softened case is the likeliest fault.
-4. **The code:** read the diffs of the jobs most others need and of the risky ones only. Say which commits you did not read.
-5. For each job set aside, find the cause (brief, examples, contract, or model) before writing it again. The same brief a fourth time is not a plan.
-6. Update the measured figures in this file and in `setups.json`: minutes per job, pace, share of jobs set aside, Claude's token use for Make and for Check (session transcript) and the bugs found.
+**Check only what was found. Do not review code, diffs or tests that nothing points at.** This replaces steps 1 to 5 of the base skill's Check.
+1. **Collect:** `local-jobs/SWEEPS.md` (the runner's bug sweeps), what fails when you build and run `all` and ALL acceptance tests, the jobs set aside and why (`state/long-range.log`, their notes), and the `Unsure` lines in `DONE.md`. With no `SWEEPS.md`, ask the user to set bug sweeps to 2 or more and press Start on the finished queue; do not review by hand instead.
+2. **Verify each item** by reading only the code it names and what that calls. A sweep line is a claim, not a confirmed bug: reproduce it or try to disprove it. Take high severity first.
+3. **Fix** what is real, or write it as new jobs. For a job set aside, find the cause (brief, examples, contract, or model) first; the same brief a fourth time is not a plan.
+4. **Report:** confirmed, rejected, and left open, and what nobody read (the report's `NOT CHECKED` and `NOT READ` lines). Do not read those yourself unless the user asks.
+5. Update the measured figures in this file and in `setups.json`: minutes per job, pace, share of jobs set aside, sweep findings confirmed out of reported, and Claude's token use for Make and for Check (session transcript).
 
 ## Full mode
 Make and Check as above, except:
